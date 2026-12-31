@@ -1,0 +1,25 @@
+name: Timing
+on: { push: { branches: [timing-test] } }
+jobs:
+  t:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: vendor/whisper/mac, key: "whisper-mac-c331e9ca30b539cb5104150cabd654b6d6cd011c-1" }
+      - uses: actions/cache@v4
+        with: { path: vendor/ffmpeg/mac, key: "ffmpeg-mac-${{ hashFiles('scripts/build-ffmpeg-mac.sh') }}" }
+      - run: |
+          node test/make-spoken-card.js st vendor/ffmpeg/mac/ffmpeg; FF=vendor/ffmpeg/mac/ffmpeg
+          say -o a.aiff "So we are here at the airport and, um, the flight is late again. [[slnc 1800]] Honestly I do not mind. [[slnc 900]] Edit note. [[slnc 700]] Put the I G N article about the delay right here. [[slnc 1500]] Anyway, the food here is great, and we found a quiet corner to sit in. [[slnc 2500]] Okay. [[slnc 600]] Let us go."
+          $FF -loglevel error -y -i a.aiff -f lavfi -i anoisesrc=c=pink:a=0.012 -filter_complex "[0][1]amix=inputs=2:duration=first:normalize=0,apad=pad_dur=1" -ar 16000 -ac 1 noisy.wav; $FF -loglevel error -y -i st/all.wav -ar 16000 -ac 1 clean.wav
+          for m in base.en large-v3-turbo-q5_0; do curl -sSfL -o $m.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin; done
+          mkdir out; cp noisy.wav clean.wav out/; W=vendor/whisper/mac/whisper-cli
+          for w in noisy clean; do
+            $W -m base.en.bin -f $w.wav -of out/$w-base-plain -ojf -l en -np -sns -mc 64
+            $W -m base.en.bin -f $w.wav -of out/$w-base-dtw -ojf -l en -np -sns -mc 64 -nfa -dtw base.en
+            time $W -m large-v3-turbo-q5_0.bin -f $w.wav -of out/$w-turbo-plain -ojf -l en -np -sns -mc 64
+            time $W -m large-v3-turbo-q5_0.bin -f $w.wav -of out/$w-turbo-dtw -ojf -l en -np -sns -mc 64 -nfa -dtw large.v3.turbo
+          done; ls out
+      - uses: actions/upload-artifact@v4
+        with: { name: timing, path: out }
