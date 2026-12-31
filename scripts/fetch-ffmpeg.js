@@ -12,9 +12,9 @@ const { execFileSync } = require('child_process');
 const OUT = path.join(__dirname, '..', 'vendor', 'ffmpeg', 'win');
 const BASE = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/';
 const CANDIDATES = [
-  'ffmpeg-n9.0-latest-win64-gpl-9.0.zip',
-  'ffmpeg-n8.1-latest-win64-gpl-8.1.zip',
-  'ffmpeg-master-latest-win64-gpl.zip',
+  'ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip',
+  'ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip',
+  'ffmpeg-master-latest-win64-gpl-shared.zip',
 ];
 
 async function main() {
@@ -60,6 +60,9 @@ async function main() {
     if (!src) throw new Error(`${f} not found in the download`);
     fs.copyFileSync(src, path.join(OUT, f));
   }
+  // the shared build: both programs use the same libraries, which halves the download
+  const bin = path.dirname(find(tmp, 'ffmpeg.exe'));
+  for (const n of fs.readdirSync(bin)) if (n.toLowerCase().endsWith('.dll')) fs.copyFileSync(path.join(bin, n), path.join(OUT, n));
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log('fetch-ffmpeg: done →', OUT);
 }

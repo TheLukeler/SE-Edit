@@ -128,6 +128,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: mac, path: assets }
       - run: |
+          for f in assets/*; do [ "$(stat -c %s "$f")" -lt 330000000 ] || { echo "::error::$f is too big for an update"; exit 1; }; done
           cd assets; w=SE-EDIT-Windows-Setup.exe; m=SE-EDIT-Mac.zip
           jq -n --arg v "$VERSION" --arg w $w --arg ws "$(sha256sum $w | cut -d' ' -f1)" --argjson wz "$(stat -c %s $w)" --arg m $m --arg ms "$(sha256sum $m | cut -d' ' -f1)" --argjson mz "$(stat -c %s $m)" '{version:$v,assets:{windows:{name:$w,sha256:$ws,size:$wz},mac:{name:$m,sha256:$ms,size:$mz}}}' > manifest.json; cat manifest.json; cd ..
           awk "/^## What.s new/{p=1;next} /^## /{p=0} p" README.md > notes.md
