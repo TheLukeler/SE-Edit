@@ -141,3 +141,12 @@ test('odds and ends', () => {
   assert.deepEqual(parseJson('Sure:\n```json\n{"a":["}",1,],}\n```'), { a: ['}', 1] }); assert.throws(() => parseJson('{"a":1'));
   assert.equal(fileUrl('C:\\Users\\Luke S\\a (1) #2.mp4', 'win32'), 'file://localhost/C%3a/Users/Luke%20S/a%20%281%29%20%232.mp4');
 });
+test('real speech (recorded from the real transcriber): edges land on the sound, the note is whole, the um goes', () => {
+  const f = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'spoken.json'), 'utf8')), ph = T.phrases(T.wordsFrom(f), f.env).map((p, i) => ({ id: `c1.${i + 1}`, ...p }));
+  if (process.env.SE_SHOW) console.log(ph.map((p) => `${p.a.toFixed(2)}-${p.b.toFixed(2)} ${p.note || ''} ${p.text}`).join('\n'));
+  const get = (t) => ph.find((p) => p.text.includes(t)); assert.equal(get('Edit note').note, true); assert.equal(get('IGN article').note, 'more'); assert.ok(!get('Honestly').note && !get('Anyway').note);
+  for (const [t, a, b] of [['Honestly', 5.86, 7.6], ['IGN article', 10.03, 12.34]]) { assert.ok(Math.abs(get(t).a - a) < 0.12, `${t} starts ${get(t).a}`); assert.ok(Math.abs(get(t).b - b) < 0.2, `${t} ends ${get(t).b}`); }
+  const clip = { duration: 23, env: f.env, level: A.levels(f.env), phrases: ph }, ps = B.pieces(clip, ph.filter((p) => !p.note).map((p) => p.id), { gap: 0.28, padIn: 0.09, padOut: 0.16, fillers: true });
+  if (process.env.SE_SHOW) console.log(ps.map((p) => `${p.a.toFixed(2)}-${p.b.toFixed(2)}`).join(' ')); assert.ok(!ps.some((p) => p.a < 2.25 && p.b > 2.35), 'the um is cut');
+  const kept = ps.reduce((n, p) => n + p.b - p.a, 0); assert.ok(kept > 8 && kept < 14, `${kept}`);
+});

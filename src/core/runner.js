@@ -52,7 +52,7 @@ async function analyse(project, deps) {
     stop(); if (!c.hasAudio) continue;
     const key = path.join('words', `${slug(c)}.json`); let w = project.cacheRead(key);
     const show = (p, d) => onStage('listen', ((done + c.duration * p) / secs) * 100, d);
-    if (!w || w.v !== 2 || w.sig !== sig(c)) {
+    if (!w || w.v !== 3 || w.sig !== sig(c)) {
       show(0, c.name);
       const wav = path.join(tmp, `${slug(c)}.wav`);
       const env = await A.extract(deps.ffmpeg, c.file, wav, { signal, onTime: (t) => show(Math.min(0.15, (t / c.duration) * 0.15), c.name) });
@@ -61,7 +61,7 @@ async function analyse(project, deps) {
         words = await T.whisper({ bin: deps.whisper.bin, model: await deps.whisper.model(), wav, signal, prompt: 'Edit note: Luke Stephens is talking about video games.', onPct: (p) => show(0.2 + p / 125, c.name) });
       }
       fs.rmSync(wav, { force: true });
-      w = { v: 2, sig: sig(c), env: env.map((x) => Math.round(x)), words, loud };
+      w = { v: 3, sig: sig(c), env: env.map((x) => Math.round(x)), words, loud };
       project.cacheWrite(key, w);
     }
     c.env = w.env; c.level = A.levels(w.env); c.loud = w.loud; c.gain = A.gainTo(w.loud, -14);

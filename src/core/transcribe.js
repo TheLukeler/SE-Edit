@@ -5,11 +5,18 @@ const path = require('path');
 const { spawn } = require('child_process');
 const A = require('./audio');
 
-/** Runs whisper on one WAV. Returns [{w, a, b, p}] (seconds). */
-function whisper({ bin, model, wav, prompt = '', language = 'en', threads = 6, signal, onPct = () => {} }) {
+/** Runs whisper on one WAV. Returns [{w, a, b, p}] (seconds). Falls back to the processor, then to plain timing, if the graphics card won't. */
+async function whisper(o) {
+  const dtw = /turbo/i.test(o.model) ? 'large.v3.turbo' : (/ggml-([\w.-]+?)(-q\d\w*)?\.bin$/i.exec(o.model) || [])[1] || (/base/i.test(o.model) ? 'base.en' : 'large.v3.turbo');
+  const ways = [['-nfa', '-dtw', dtw], ['-nfa', '-dtw', dtw, '-ng'], ['-ng'], []]; let last;
+  for (const extra of ways) { try { return await once(o, extra); } catch (e) { if (e.cancelled || e.missing) throw e; last = e; } }
+  throw last;
+}
+
+function once({ bin, model, wav, prompt = '', language = 'en', threads = 6, signal, onPct = () => {} }, extra) {
   return new Promise((resolve, reject) => {
     const base = wav.replace(/\.wav$/i, '');
-    const args = ['-m', model, '-f', wav, '-of', base, '-ojf', '-l', language, '-t', String(threads), '-pp', '-np', '-sns', '-mc', '64'];
+    const args = ['-m', model, '-f', wav, '-of', base, '-ojf', '-l', language, '-t', String(threads), '-pp', '-np', '-sns', '-mc', '64', ...extra];
     if (prompt) args.push('--prompt', prompt);
     const p = spawn(bin, args, { cwd: path.dirname(bin), windowsHide: true });
     let err = '';
@@ -17,7 +24,7 @@ function whisper({ bin, model, wav, prompt = '', language = 'en', threads = 6, s
     if (signal) signal.addEventListener('abort', abort, { once: true });
     const hear = (d) => { const s = String(d); err = (err + s).slice(-6000); const m = [...s.matchAll(/progress\s*=\s*(\d+)%/g)].pop(); if (m) onPct(Number(m[1])); };
     p.stdout.on('data', hear); p.stderr.on('data', hear);
-    p.on('error', (e) => reject(new Error(`The transcriber couldn't start (${e.code || e.message}).`)));
+    p.on('error', (e) => reject(Object.assign(new Error(`The transcriber couldn't start (${e.code || e.message}).`), { missing: e.code === 'ENOENT' })));
     p.on('close', (code) => {
       if (signal) signal.removeEventListener('abort', abort);
       if (signal && signal.aborted) { const e = new Error('Cancelled'); e.cancelled = true; return reject(e); }
@@ -28,7 +35,10 @@ function whisper({ bin, model, wav, prompt = '', language = 'en', threads = 6, s
   });
 }
 
-/** whisper's tokens are pieces of words; a leading space starts a new one. */
+/**
+ * whisper's tokens are pieces of words; a leading space starts a new one. With -dtw each piece also carries a moment
+ * inside its own sound (t_dtw), which is far closer than the plain offsets, so those are used when they're there.
+ */
 function wordsFrom(j) {
   const out = [];
   for (const seg of j.transcription || []) {
@@ -36,13 +46,19 @@ function wordsFrom(j) {
     for (const t of seg.tokens || []) {
       const x = t.text || '';
       if (/^\[_.*\]$/.test(x) || /^<\|.*\|>$/.test(x)) continue;
-      const a = t.offsets.from / 1000, b = t.offsets.to / 1000;
-      if (fresh || /^\s/.test(x)) { const w = x.trim(); if (!w) continue; out.push({ w, a, b, p: t.p, n: 1 }); fresh = false; }
-      else if (out.length) { const l = out[out.length - 1]; l.w += x; l.b = Math.max(l.b, b); l.p = (l.p * l.n + t.p) / (l.n + 1); l.n++; }
+      const a = t.offsets.from / 1000, b = t.offsets.to / 1000, c = t.t_dtw > 0 ? t.t_dtw / 100 : null, letters = /[\p{L}\p{N}]/u.test(x);
+      if (fresh || (/^\s/.test(x) && letters)) { const w = x.trim(); if (!w) continue; out.push({ w, a, b, p: t.p, n: 1, c0: c, c1: c }); fresh = false; }
+      else if (out.length) { const l = out[out.length - 1]; l.w += x.trim(); l.b = Math.max(l.b, b); l.p = (l.p * l.n + t.p) / (l.n + 1); l.n++; if (c && letters) l.c1 = c; }
     }
   }
-  for (let i = 0; i < out.length; i++) { delete out[i].n; if (i && out[i].a < out[i - 1].b) out[i - 1].b = Math.max(out[i - 1].a + 0.02, out[i].a); if (out[i].b <= out[i].a) out[i].b = out[i].a + 0.05; }
-  return out.filter((w) => !/^[[(♪].*[\])♪]$/.test(w.w));
+  const close = out.length > 0 && out.every((w) => w.c0);
+  const words = out.map((w, i) => {
+    let { a, b } = w; const prev = out[i - 1], next = out[i + 1];
+    if (close) { a = Math.max(prev ? prev.c1 + 0.03 : 0, w.c0 - 0.12); b = Math.min(w.c1 + 0.18, next ? Math.max(w.c1 + 0.03, next.c0 - 0.1) : Infinity); }
+    else if (next && next.a < b) b = Math.max(a + 0.02, next.a);
+    return { w: w.w, a, b: Math.max(b, a + 0.04), p: w.p };
+  });
+  return words.filter((w) => !/^[[(♪].*[\])♪]$/.test(w.w));
 }
 
 const bare = (w) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
@@ -96,8 +112,8 @@ function phrases(words, env, { pause = 0.45, maxLen = 14 } = {}) {
   close();
   // a note runs on through its following phrases until a clear pause
   for (let i = 1; i < out.length; i++) {
-    const p = out[i - 1], q = out[i];
-    if (p.note && !q.note && q.words[0].a - p.words[p.words.length - 1].b < 0.9 && !/\bend (of )?note\b/i.test(text(p))) q.note = 'more';
+    const p = out[i - 1], q = out[i], only = p.note === true && p.words.length <= 3;      // "Edit note." and a think before the instruction
+    if (p.note && !q.note && q.words[0].a - p.words[p.words.length - 1].b < (only ? 4 : 0.9) && !/\bend (of )?note\b/i.test(text(p))) q.note = 'more';
   }
   const kept = out.filter((p) => !(GHOST.test(text(p).replace(/[.!]/g, '').trim()) && p.words.reduce((a, w) => a + w.p, 0) / p.words.length < 0.6));
   return kept.map((p, i) => {
