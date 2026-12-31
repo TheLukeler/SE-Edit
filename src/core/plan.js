@@ -168,7 +168,7 @@ function checkPlan(plan, { clips, type }) {
   const notes = arr(plan.notes).map((n) => ({ ids: arr(n.ids).filter((x) => phrase.has(x)), did: String(n.did || '').slice(0, 300), open: !!n.open }));
   // a note Claude didn't mention must not vanish quietly
   const covered = new Set(notes.flatMap((n) => n.ids));
-  for (const { p } of phrase.values()) if (p.note === true && !covered.has(p.id)) notes.push({ ids: [p.id], did: 'Not handled', open: true });
+  for (const { c, p, i } of phrase.values()) if (p.note === true && !covered.has(p.id)) { const ids = [p.id]; for (let k = i + 1; c.phrases[k] && c.phrases[k].note === 'more'; k++) ids.push(c.phrases[k].id); notes.push({ ids, did: 'Not handled', open: true }); }
   const needs = arr(plan.needs).map((n) => ({ at: phrase.has(n.at) ? n.at : undefined, kind: ['check', 'sponsor', 'question', 'private'].includes(n.kind) ? n.kind : 'check', text: String(n.text || '').slice(0, 300) })).filter((n) => n.text);
   return { summary: String(plan.summary || '').slice(0, 500), sequences, assets, notes, needs, dropped };
 }

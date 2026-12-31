@@ -1,4 +1,4 @@
-:root{--bg:#0b0c0f;--panel:#111318;--p2:#161920;--p3:#1c2029;--line:#22262f;--line2:#2c313c;--text:#e8eaef;--mut:#9aa1af;--acc:#ff7a2f;--ink:#1a0d04;--ok:#3fd391;--warn:#f6bd4a;--err:#ff7070}
+:root{color-scheme:dark;--bg:#0b0c0f;--panel:#111318;--p2:#161920;--p3:#1c2029;--line:#22262f;--line2:#2c313c;--text:#e8eaef;--mut:#9aa1af;--acc:#ff7a2f;--ink:#1a0d04;--ok:#3fd391;--warn:#f6bd4a;--err:#ff7070}
 *{box-sizing:border-box}html,body{height:100%}body{margin:0;background:var(--bg);color:var(--text);font:13.5px/1.5 "Segoe UI Variable Text","Segoe UI",-apple-system,sans-serif;display:flex;flex-direction:column;overflow:hidden;-webkit-font-smoothing:antialiased}
 button,input,select,textarea{font:inherit;color:inherit}
 .top{height:54px;flex:none;display:flex;align-items:center;gap:22px;padding:0 20px;border-bottom:1px solid var(--line);-webkit-app-region:drag}body.mac .top{padding-left:88px}.top button{-webkit-app-region:no-drag}

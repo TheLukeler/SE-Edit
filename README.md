@@ -2,9 +2,10 @@
 
 Stephens Entertainment's in-house editor. Give it raw footage, spoken edit notes and a short brief. It builds the edit as an Adobe Premiere project, packaged with every asset, for a person to polish and export. Windows (NVIDIA) and Mac (Apple Silicon).
 
-## What's new in 0.1.0
+## What's new in 0.1.1
 
-- First version: travel vlogs, short-form and main channel long-form.
+- Long spoken edit notes are kept whole when they aren't followed.
+- Dark scrollbars.
 
 ## How it works
 
