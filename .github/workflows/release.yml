@@ -67,7 +67,7 @@ jobs:
           SE_MODEL="$(cygpath -w "$RUNNER_TEMP/base.bin")" "$(cygpath -u "$exe")" --self-test "$(cygpath -w "$PWD/st")" | cat; cat st/result.json; node -e "const r=require('./st/result.json').checks;process.exit(Object.keys(r).length>9&&Object.values(r).every(Boolean)?0:1)"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: win-selftest, path: "st/*.png\nst/result.json\nst/videos/*/5 Project/*.xml", if-no-files-found: ignore }
+        with: { name: win-selftest, path: "st/*.png\nst/result.json\nst/words/*\nst/videos/*/5 Project/*.xml", if-no-files-found: ignore }
       - run: cp "dist/SE EDIT Setup ${{ needs.check.outputs.version }}.exe" SE-EDIT-Windows-Setup.exe
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: SE-EDIT-Windows-Setup.exe, if-no-files-found: error }
@@ -113,7 +113,7 @@ jobs:
           SE_MODEL="$RUNNER_TEMP/base.bin" "pkg/SE EDIT.app/Contents/MacOS/SE EDIT" --self-test st
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: mac-selftest, path: "st/*.png\nst/result.json\nst/videos/*/5 Project/*.xml", if-no-files-found: ignore }
+        with: { name: mac-selftest, path: "st/*.png\nst/result.json\nst/words/*\nst/videos/*/5 Project/*.xml", if-no-files-found: ignore }
       - uses: actions/upload-artifact@v4
         with: { name: mac, path: SE-EDIT-Mac.zip, if-no-files-found: error }
 

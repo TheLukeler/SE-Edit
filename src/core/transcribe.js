@@ -55,12 +55,32 @@ function isCue(words, i) {
 }
 
 /**
+ * whisper's times are loose around pauses: a word can be placed in the silence before it. Each word is moved onto
+ * its own sound. Only words with no sound anywhere near them are dropped (whisper sometimes invents those).
+ */
+function retime(words, env, thr) {
+  const out = [], loud = (t) => { const v = env[Math.round(t / A.HOP)]; return v != null && v > thr; };
+  words.forEach((w, i) => {
+    const next = words[i + 1], prevEnd = out.length ? out[out.length - 1].b : 0;
+    let a = Math.max(w.a, Math.min(prevEnd, w.b - 0.03)), b = w.b;
+    if (!loud(a)) {
+      const limit = Math.min(a + 2, Math.max(b, next ? next.b - 0.06 : b + 0.6));
+      let t = a; while (t < limit && !loud(t)) t += A.HOP;
+      if (t < limit) { if (t > a + 0.05) a = t; b = Math.max(b, a + 0.06); } else if (!A.hasSound(env, a - 0.5, b + 0.5, thr)) return;
+    }
+    if (b - a > 0.35 && !loud(b)) { let t = b; while (t > a + 0.12 && !loud(t)) t -= A.HOP; if (b - t > 0.15) b = t + A.HOP; }
+    out.push({ ...w, a, b });
+  });
+  return out;
+}
+
+/**
  * Words -> phrases. A phrase ends at a pause, a finished sentence with a breath after it, or before an edit note.
  * Each phrase's edges are moved to where its sound really starts and stops.
  */
 function phrases(words, env, { pause = 0.45, maxLen = 14 } = {}) {
   const lv = A.levels(env);
-  const heard = words.filter((w) => A.hasSound(env, w.a - 0.1, w.b + 0.1, lv.threshold));
+  const heard = retime(words, env, lv.threshold);
   const out = [];
   let cur = null;
   const close = () => { if (cur) out.push(cur); cur = null; };
@@ -90,4 +110,4 @@ function phrases(words, env, { pause = 0.45, maxLen = 14 } = {}) {
 }
 const text = (p) => p.words.map((w) => w.w).join(' ');
 
-module.exports = { whisper, wordsFrom, phrases, isCue };
+module.exports = { retime, whisper, wordsFrom, phrases, isCue };

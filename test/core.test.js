@@ -108,6 +108,12 @@ test('phrases: cue splits, pauses split, ums go, notes are flagged', () => {
   const ps = B.pieces(clip, ['c1.1'], { gap: 0.28, padIn: 0.09, padOut: 0.16, fillers: true });
   const um = words.find((w) => w.w === 'um'); assert.ok(!ps.some((x) => x.a < um.a + 0.05 && x.b > um.b - 0.05), 'the um is gone'); assert.equal(ps.length, 2);
 });
+test('a word whisper puts in the silence before it moves onto its sound', () => {
+  const on = [[1, 3], [5, 5.3], [5.35, 6.5]], env = Array.from({ length: 900 }, (_, i) => (on.some(([a, b]) => i / 100 >= a && i / 100 < b) ? -20 : -60));
+  const w = [{ w: 'incredible.', a: 2.4, b: 3.9, p: 1 }, { w: 'Edit', a: 3.9, b: 4.3, p: 1 }, { w: 'note,', a: 4.3, b: 5.7, p: 1 }, { w: 'show', a: 5.7, b: 6, p: 1 }, { w: 'it.', a: 6, b: 6.4, p: 1 }, { w: 'Ghost', a: 8, b: 8.4, p: 1 }];
+  const r = T.retime(w, env, -40); assert.deepEqual(r.map((x) => x.w), ['incredible.', 'Edit', 'note,', 'show', 'it.']); assert.ok(Math.abs(r[1].a - 5) < 0.02 && Math.abs(r[0].b - 3) < 0.03);
+  const p = T.phrases(w, env); assert.equal(p.length, 2); assert.equal(p[1].note, true); assert.ok(Math.abs(p[1].a - 5) < 0.03);
+});
 test('two cameras line up, strangers don’t', () => {
   let s = 1; const r = () => (s = (s * 16807) % 2147483647) / 2147483647;
   const base = []; while (base.length < 6000) { const on = 20 + r() * 60, off = 10 + r() * 80; for (let i = 0; i < on; i++) base.push(-20 + r() * 4); for (let i = 0; i < off; i++) base.push(-55 + r() * 4); }
