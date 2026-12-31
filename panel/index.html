@@ -1,0 +1,35 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>SE EDIT</title><style>
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:#1d1d1f;color:#e8eaef;font:12.5px/1.45 "Segoe UI",-apple-system,sans-serif;display:flex;flex-direction:column}
+header{padding:10px 12px;border-bottom:1px solid #303034}header b{font-size:13.5px}small,.m{color:#9a9fab}.o{color:#ff8a47}
+#list{flex:1;overflow:auto;padding:4px 0}.n{display:flex;gap:8px;padding:8px 12px;border-bottom:1px solid #29292c;cursor:pointer}.n:hover{background:#26262a}.n.d{opacity:.45}.n time{color:#ff8a47;min-width:38px;font-variant-numeric:tabular-nums}.n div{flex:1;overflow-wrap:anywhere}
+input[type=checkbox]{accent-color:#ff7a2f;margin:2px 0 0}footer{border-top:1px solid #303034;padding:10px 12px}textarea{width:100%;min-height:62px;resize:vertical;background:#121214;border:1px solid #3a3a40;border-radius:6px;color:inherit;font:inherit;padding:7px}
+textarea:focus{outline:1px solid #ff7a2f}label{display:flex;gap:6px;margin:6px 0;color:#b8bcc6}button{width:100%;padding:8px;border:0;border-radius:6px;background:#ff7a2f;color:#1a0d04;font:inherit;font-weight:700;cursor:pointer}button:disabled{opacity:.45}
+.bar{height:3px;background:#303034}.bar i{display:block;height:3px;background:#ff7a2f;transition:width .4s}.e{padding:22px 14px;color:#9a9fab}
+</style></head><body>
+<header><b id="t">SE EDIT</b><br><small id="s"></small></header><div class="bar"><i id="b" style="width:0"></i></div>
+<div id="list"></div>
+<footer><textarea id="q" placeholder="What should change? “Cut the airport part.” “Fewer zooms.” “Different song here.”"></textarea>
+<label><input type="checkbox" id="w" checked>“Here” means the playhead</label><label><input type="checkbox" id="a">Do this on every video like this one</label>
+<button id="g">Make the change</button><p class="m" id="h" style="margin:7px 0 0">Changes arrive as a new version. Edits you made by hand stay in the version you made them in.</p></footer>
+<script src="link.js"></script><script>
+var $ = function (i) { return document.getElementById(i); }, shown = '';
+function clock(s) { return s == null ? '' : Math.floor(s / 60) + ':' + ('0' + Math.floor(s % 60)).slice(-2); }
+function draw(s) {
+  $('t').textContent = s.name || 'SE EDIT'; var run = s.running;
+  $('s').textContent = s.error ? s.error : run ? s.stage + (s.detail ? ' · ' + s.detail : '') : s.version ? 'Version ' + s.version + (s.open ? ' · ' + s.open + ' to look at' : ' · nothing left to look at') : 'No draft yet';
+  $('s').className = s.error ? 'o' : ''; $('b').style.width = (run ? s.pct : 0) + '%'; $('g').disabled = !!run || !s.version;
+  var k = JSON.stringify(s.needs); if (k === shown) return; shown = k; var l = $('list'); l.textContent = '';
+  if (!s.needs.length) { var e = document.createElement('div'); e.className = 'e'; e.textContent = s.version ? 'Nothing needs you. Watch it through and export.' : 'Start a video in the SE EDIT app. When its draft is ready it opens here.'; l.appendChild(e); }
+  s.needs.forEach(function (n) {
+    var r = document.createElement('div'), c = document.createElement('input'), t = document.createElement('time'), d = document.createElement('div'); r.className = 'n' + (n.done ? ' d' : ''); c.type = 'checkbox'; c.checked = !!n.done; t.textContent = clock(n.seconds); d.textContent = n.text;
+    c.onclick = function (e) { e.stopPropagation(); SE.call('/done', { id: n.id, done: c.checked }); }; r.onclick = function () { if (n.seconds != null) SE.host('seGo', [n.sequence, n.seconds]); };
+    if (n.link) { var a = document.createElement('a'); a.textContent = ' Open link'; a.className = 'o'; a.href = '#'; a.onclick = function (e) { e.preventDefault(); e.stopPropagation(); window.cep.util.openURLInDefaultBrowser(n.link); }; d.appendChild(a); }
+    r.appendChild(c); r.appendChild(t); r.appendChild(d); l.appendChild(r);
+  });
+}
+$('g').onclick = function () {
+  var q = $('q').value.trim(); if (!q) return; $('g').disabled = true;
+  SE.host('seWhere').then(function (w) { return SE.call('/change', { text: q, where: $('w').checked ? w : null, path: w.path || '', always: $('a').checked }); }).then(function (r) { if (r.error) { $('h').textContent = r.error; $('g').disabled = false; } else { $('q').value = ''; $('a').checked = false; } }, function () { $('h').textContent = 'Open the SE EDIT app first.'; $('g').disabled = false; });
+};
+(function tick() { SE.call('/state').then(function (s) { draw(s); return SE.work(s.job); }).catch(function () { $('s').textContent = 'Open the SE EDIT app to connect.'; $('g').disabled = true; }).then(function () { setTimeout(tick, 1500); }); })();
+</script></body></html>

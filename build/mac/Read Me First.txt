@@ -1,0 +1,9 @@
+SE EDIT for Mac
+
+1. Drag SE EDIT into your Applications folder. It can't update itself from Downloads.
+2. Open it. The first time, macOS stops it because it isn't from the App Store.
+   Go to System Settings > Privacy & Security, scroll down, and press Open Anyway.
+3. In SE EDIT, open Settings and paste your Claude key.
+4. In Premiere, choose Window > Extensions > SE EDIT once, and dock the panel where you like.
+
+After that, SE EDIT updates itself every time you open it.

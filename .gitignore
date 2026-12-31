@@ -1,0 +1,9 @@
+node_modules/
+dist/
+vendor/ffmpeg/*/*
+vendor/whisper/*/*
+!vendor/*/*/.gitkeep
+vendor/panel/
+build/ffmpeg-mac/
+pkg/
+.DS_Store

@@ -1,0 +1,134 @@
+# Tests, builds and publishes SE EDIT. Pushing a new version number to main releases it; see README.
+name: Release
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+permissions: { contents: write }
+concurrency: { group: release, cancel-in-progress: false }
+env:
+  WHISPER: c331e9ca30b539cb5104150cabd654b6d6cd011c
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs: { version: "${{ steps.v.outputs.version }}", exists: "${{ steps.v.outputs.exists }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - id: v
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          version=$(node -p "require('./package.json').version"); echo "version=$version" >> "$GITHUB_OUTPUT"
+          if out=$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json tagName 2>&1); then echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "$out" | grep -qi 'not found'; then echo "exists=false" >> "$GITHUB_OUTPUT"; else echo "$out"; exit 1; fi
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: npm ci --no-audit --no-fund && npm test
+
+  windows:
+    needs: check
+    if: needs.check.outputs.exists == 'false'
+    runs-on: windows-latest
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund
+      - run: node --test test/panel.test.js test/updater.test.js test/core.test.js
+      - run: node scripts/fetch-ffmpeg.js
+      - id: w
+        uses: actions/cache@v4
+        with: { path: vendor/whisper/win, key: "whisper-win-${{ env.WHISPER }}-2" }
+      - name: Vulkan SDK (lets the transcriber use the NVIDIA card)
+        if: steps.w.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe -OutFile vk.exe
+          Start-Process -Wait .\vk.exe -ArgumentList '--root','C:\VulkanSDK','--accept-licenses','--default-answer','--confirm-command','install'
+          "VULKAN_SDK=C:\VulkanSDK" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV; "C:\VulkanSDK\Bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Build the transcriber
+        if: steps.w.outputs.cache-hit != 'true'
+        run: |
+          git init -q wsrc && cd wsrc && git fetch -q --depth 1 https://github.com/ggml-org/whisper.cpp $WHISPER && git checkout -q FETCH_HEAD
+          cmake -B b -A x64 -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
+          cmake --build b --config Release --target whisper-cli -j 4; cmake --build b --config Release -j 4
+          mkdir -p ../vendor/whisper/win && cp b/bin/Release/*.dll b/bin/Release/whisper-cli.exe ../vendor/whisper/win/
+          sys="$(cygpath -u "$SYSTEMROOT")/System32"; cp "$sys"/msvcp140*.dll "$sys"/vcruntime140*.dll "$sys"/vcomp140.dll ../vendor/whisper/win/; cd .. && rm -rf wsrc; ls vendor/whisper/win
+      - run: node scripts/sign-panel.js
+      - run: npx electron-builder --win nsis --x64 --publish never
+      - name: Install, update and reopen for real
+        shell: pwsh
+        run: ./test/ci-update-win.ps1 -Setup "dist/SE EDIT Setup ${{ needs.check.outputs.version }}.exe"
+      - name: The installed app edits a spoken video
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/base.bin" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+          node test/make-spoken-card.js st vendor/ffmpeg/win/ffmpeg.exe
+          SE_MODEL="$(cygpath -w "$RUNNER_TEMP/base.bin")" "$(cygpath -u "$exe")" --self-test "$(cygpath -w "$PWD/st")" | cat; cat st/result.json; node -e "const r=require('./st/result.json').checks;process.exit(Object.keys(r).length>9&&Object.values(r).every(Boolean)?0:1)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: win-selftest, path: "st/*.png\nst/result.json\nst/videos/*/5 Project/*.xml", if-no-files-found: ignore }
+      - run: cp "dist/SE EDIT Setup ${{ needs.check.outputs.version }}.exe" SE-EDIT-Windows-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: SE-EDIT-Windows-Setup.exe, if-no-files-found: error }
+
+  mac:
+    needs: check
+    if: needs.check.outputs.exists == 'false'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund
+      - id: f
+        uses: actions/cache@v4
+        with: { path: vendor/ffmpeg/mac, key: "ffmpeg-mac-${{ hashFiles('scripts/build-ffmpeg-mac.sh') }}" }
+      - if: steps.f.outputs.cache-hit != 'true'
+        run: |
+          brew install autoconf automake libtool pkgconf || true
+          bash scripts/build-ffmpeg-mac.sh
+      - id: w
+        uses: actions/cache@v4
+        with: { path: vendor/whisper/mac, key: "whisper-mac-${{ env.WHISPER }}-1" }
+      - if: steps.w.outputs.cache-hit != 'true'
+        run: |
+          git init -q wsrc && cd wsrc && git fetch -q --depth 1 https://github.com/ggml-org/whisper.cpp $WHISPER && git checkout -q FETCH_HEAD
+          cmake -B b -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
+          cmake --build b --target whisper-cli -j 3 && mkdir -p ../vendor/whisper/mac && cp b/bin/whisper-cli ../vendor/whisper/mac/; cd .. && rm -rf wsrc; otool -L vendor/whisper/mac/whisper-cli
+      - run: SE_FFMPEG=$PWD/vendor/ffmpeg/mac/ffmpeg SE_FFPROBE=$PWD/vendor/ffmpeg/mac/ffprobe npm test
+      - run: |
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+          node scripts/sign-panel.js
+      - run: npx electron-builder --mac dir --arm64 --publish never
+      - name: Sign (ad-hoc) and zip
+        run: |
+          app="dist/mac-arm64/SE EDIT.app"; codesign --force --deep --sign - "$app"; codesign --verify --deep --strict "$app"
+          mkdir pkg && ditto "$app" "pkg/SE EDIT.app" && cp "build/mac/Read Me First.txt" pkg/ && ditto -c -k --norsrc pkg SE-EDIT-Mac.zip
+      - run: SE_NO_UPDATE=1 node test/ci-update-mac.js SE-EDIT-Mac.zip
+      - name: The app edits a spoken video
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/base.bin" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+          node test/make-spoken-card.js st vendor/ffmpeg/mac/ffmpeg
+          SE_MODEL="$RUNNER_TEMP/base.bin" "pkg/SE EDIT.app/Contents/MacOS/SE EDIT" --self-test st
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: mac-selftest, path: "st/*.png\nst/result.json\nst/videos/*/5 Project/*.xml", if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: SE-EDIT-Mac.zip, if-no-files-found: error }
+
+  release:
+    needs: [check, windows, mac]
+    runs-on: ubuntu-latest
+    env: { VERSION: "${{ needs.check.outputs.version }}", GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: assets }
+      - uses: actions/download-artifact@v4
+        with: { name: mac, path: assets }
+      - run: |
+          cd assets; w=SE-EDIT-Windows-Setup.exe; m=SE-EDIT-Mac.zip
+          jq -n --arg v "$VERSION" --arg w $w --arg ws "$(sha256sum $w | cut -d' ' -f1)" --argjson wz "$(stat -c %s $w)" --arg m $m --arg ms "$(sha256sum $m | cut -d' ' -f1)" --argjson mz "$(stat -c %s $m)" '{version:$v,assets:{windows:{name:$w,sha256:$ws,size:$wz},mac:{name:$m,sha256:$ms,size:$mz}}}' > manifest.json; cat manifest.json; cd ..
+          awk "/^## What.s new/{p=1;next} /^## /{p=0} p" README.md > notes.md
+          gh release create "v$VERSION" assets/SE-EDIT-Windows-Setup.exe assets/SE-EDIT-Mac.zip assets/manifest.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "SE EDIT $VERSION" --notes-file notes.md

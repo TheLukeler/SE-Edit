@@ -1,0 +1,168 @@
+'use strict';
+// SE EDIT: the app. Checks for an update, then opens the window; runs one video at a time.
+const { app, BrowserWindow, ipcMain, dialog, shell, session, safeStorage, Notification, powerSaveBlocker, Menu } = require('electron');
+const fs = require('fs'); const os = require('os'); const path = require('path');
+const { Project, TYPES, importMedia, setRole } = require('../core/project');
+const { runVideo, STAGES } = require('../core/runner');
+const { Claude } = require('../core/claude'); const { Kit } = require('../core/kit'); const { STYLES, NUMS, styleFor } = require('../core/styles');
+const { FaceDetector } = require('../core/faces'); const { detect } = require('../core/caps');
+const { ArticleBrowser } = require('./browser'); const { Tools } = require('./tools'); const { Updater } = require('./updater'); const { Bridge } = require('./bridge'); const premiere = require('./premiere');
+
+const MAC = process.platform === 'darwin', EXE = process.platform === 'win32' ? '.exe' : '', DEV = !app.isPackaged, TEST = process.argv.includes('--self-test');
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+const unpacked = (p) => p.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+const res = (...p) => (DEV ? path.join(__dirname, '..', '..', 'vendor', ...p) : path.join(process.resourcesPath, ...p));
+
+let win = null, bridge, tools, kit, browser, updater, quitting = false, project = null, updateNote = '';
+let job = null;            // { kind:'run'|'import', dir, stage, label, pct, detail, abort }
+let lastError = null, premiereMsg = '', manual = false, caps = null, model = null;
+
+// ---------------------------------------------------------------- settings
+const file = () => path.join(app.getPath('userData'), 'settings.json');
+const DEF = { projectsDir: '', kitDir: '', recent: [], roles: {}, styles: {}, model: 'claude-sonnet-5-6', openPremiere: true, secrets: {} };
+let settings = { ...DEF };
+const load = () => { try { settings = { ...DEF, ...JSON.parse(fs.readFileSync(file(), 'utf8')) }; } catch (_) {} };
+const save = (p) => { Object.assign(settings, p || {}); fs.mkdirSync(path.dirname(file()), { recursive: true }); fs.writeFileSync(`${file()}.tmp`, JSON.stringify(settings, null, 1)); fs.renameSync(`${file()}.tmp`, file()); };
+const secret = (k) => { const v = settings.secrets[k]; if (!v) return ''; try { return safeStorage.decryptString(Buffer.from(v, 'base64')); } catch (_) { return ''; } };
+const setSecret = (k, v) => { const s = { ...settings.secrets }; if (v) { if (!safeStorage.isEncryptionAvailable()) throw new Error('This computer can’t store keys safely.'); s[k] = safeStorage.encryptString(v).toString('base64'); } else delete s[k]; save({ secrets: s }); };
+const projectsDir = () => settings.projectsDir || path.join(app.getPath('videos'), 'SE EDIT'), kitDir = () => settings.kitDir || path.join(app.getPath('documents'), 'SE EDIT Kit');
+const ff = (n) => { const b = process.env.SE_FFMPEG_DIR || (DEV ? res('ffmpeg', MAC ? 'mac' : 'win') : res('ffmpeg')), p = path.join(b, n + EXE); return fs.existsSync(p) ? p : n; };
+const whisperBin = () => process.env.SE_WHISPER || (DEV ? res('whisper', MAC ? 'mac' : 'win', `whisper-cli${EXE}`) : res('whisper', `whisper-cli${EXE}`));
+const log = (m) => { try { fs.appendFileSync(path.join(app.getPath('userData'), 'log.txt'), `${new Date().toISOString()} ${m}\n`); } catch (_) {} };
+
+// ---------------------------------------------------------------- what the window and the panel see
+function needsOf(p) { const done = new Set(p.data.done || []), rec = p.data.version ? p.cacheRead(path.join('plans', `v${p.data.version}.json`)) : null; return (p.data.needs || []).map((n) => ({ ...n, done: done.has(n.id), sequence: rec && rec.sequences[n.seq] ? rec.sequences[n.seq].name : '' })); }
+let noteCache = { k: '', v: null };
+function view(p) {
+  const k = `${p.dir}|${p.data.version}`; if (noteCache.k !== k) noteCache = { k, v: p.data.version ? p.cacheRead(path.join('plans', `v${p.data.version}.json`)) : null };
+  const r = noteCache.v;
+  return { dir: p.dir, folder: path.basename(p.dir), name: p.data.name, type: p.data.type, typeLabel: TYPES[p.data.type], version: p.data.version, brief: p.brief(), cameras: p.data.cameras, imports: (p.data.imports || []).length, needs: needsOf(p), summary: p.data.summary || '', notes: r ? r.notes : [], sequences: r ? r.sequences.map((s) => ({ name: s.name, seconds: s.seconds })) : [], history: p.data.history, cost: p.data.cost || 0 };
+}
+function state() {
+  return { project: project ? view(project) : null, job: job && { kind: job.kind, dir: job.dir, stage: job.stage, label: job.label, pct: job.pct, detail: job.detail }, error: lastError, premiere: { connected: bridge && bridge.connected(), message: premiereMsg, manual }, recent: settings.recent.filter((d) => fs.existsSync(d)).map((d) => ({ dir: d, name: path.basename(d) })), model: tools.hasModel() ? 'ready' : model ? model : 'missing', hasKey: !!settings.secrets.claude, updateNote };
+}
+let pushT = null; const push = () => { if (!pushT) pushT = setTimeout(() => { pushT = null; if (win && !win.isDestroyed()) win.webContents.send('state', state()); }, 80); };
+
+function openProject(dir) { if (!Project.is(dir)) throw new Error('That folder isn’t an SE EDIT video.'); project = new Project(dir); lastError = null; manual = false; premiereMsg = ''; save({ recent: [dir, ...settings.recent.filter((d) => d !== dir)].slice(0, 30) }); push(); }
+function notify(title, body) { try { if (Notification.isSupported()) { const n = new Notification({ title, body }); n.on('click', () => { if (win) { win.show(); win.focus(); } }); n.show(); } } catch (_) {} const hook = secret('discord'); if (hook) fetch(hook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: `**${title}**\n${body}`, allowed_mentions: { parse: [] } }) }).catch((e) => log(`discord: ${e.message}`)); }
+
+// ---------------------------------------------------------------- jobs
+async function withJob(kind, fn) {
+  if (job) throw new Error('SE EDIT is already working on something.');
+  const abort = new AbortController(), p = project; job = { kind, dir: p.dir, stage: '', label: '', pct: 0, detail: '', abort }; lastError = null; push();
+  const awake = powerSaveBlocker.start('prevent-app-suspension');
+  try { return await fn(p, abort.signal); } catch (e) { if (!e.cancelled) { log(`${kind}: ${e.stack || e.message}`); lastError = { kind, message: e.message }; if (kind === 'run') notify('SE EDIT stopped', `${p.data.name}: ${e.message}`); } return null; } finally { powerSaveBlocker.stop(awake); job = null; push(); }
+}
+const makeClaude = () => { const key = secret('claude'); return key ? new Claude({ key, model: settings.model, log }) : null; };
+
+function startRun({ request = '', where = null, plain = false } = {}) {
+  return withJob('run', async (p, signal) => {
+    premiereMsg = ''; manual = false; if (!caps) caps = await detect(ff('ffmpeg'));
+    if (!kit.items.length) await kit.scan({ ffprobe: ff('ffprobe'), ffmpeg: ff('ffmpeg') });
+    const rec = await runVideo(p, {
+      ffmpeg: ff('ffmpeg'), ffprobe: ff('ffprobe'), caps, claude: plain ? null : makeClaude(), signal, log,
+      whisper: { bin: whisperBin(), model: () => tools.model((x) => { job.detail = `Getting the speech model, once: ${Math.round(x)}%`; push(); }, signal) },
+      faces: () => FaceDetector.create({ modelPath: unpacked(path.join(__dirname, '..', '..', 'assets', 'models', 'face_detection_yunet_2023mar.onnx')) }),
+      kit: kit.usable(), styles: settings.styles, page: browser, ytdlp: () => tools.ytdlp(ff('ffmpeg')),
+      onStage: (s, pct, detail) => { if (!job) return; job.stage = s; job.label = STAGES.find((x) => x[0] === s)[1]; job.pct = Math.round(pct); job.detail = detail || ''; push(); },
+    }, { request, where, plain });
+    browser.close();
+    if (project && project.dir === p.dir) project = new Project(p.dir);
+    const open = rec.needs.length, mins = Math.round(rec.sequences.reduce((a, s) => a + s.seconds, 0) / 6) / 10;
+    notify('Draft ready', `${p.data.name}, version ${rec.v}: ${mins} min, ${open} thing${open === 1 ? '' : 's'} to look at.`);
+    if (settings.openPremiere && !TEST) toPremiere(p, rec);
+    return rec;
+  });
+}
+
+let waitT = null;
+function toPremiere(p, rec) {
+  rec = rec || p.cacheRead(path.join('plans', `v${p.data.version}.json`)); if (!rec) return;
+  bridge.give({ type: 'build', xml: path.join(p.dir, rec.xml), prproj: p.path('project', `${p.data.name}.prproj`), sequences: rec.sequences.map((s) => s.name), fixes: rec.fixes || [] });
+  manual = false; const apps = premiere.find();
+  if (!bridge.connected()) { if (!apps.length) { premiereMsg = 'Premiere wasn’t found on this computer.'; manual = true; push(); return; } premiereMsg = `Opening ${apps[0].name}…`; premiere.open(apps[0]); } else premiereMsg = 'Building the project in Premiere…';
+  clearTimeout(waitT); waitT = setTimeout(() => { if (bridge.job) { manual = true; premiereMsg = bridge.job.taken ? 'Premiere is still building. If nothing appears, bring it in by hand.' : 'The SE EDIT panel hasn’t answered yet.'; push(); } }, 100000); push();
+}
+
+const bridgeOn = {
+  state: () => { const p = project; if (!p) return { name: '', version: 0, needs: [], open: 0 }; const n = needsOf(p); return { name: p.data.name, version: p.data.version, needs: n, open: n.filter((x) => !x.done).length, running: !!job, stage: job ? job.label || 'Working' : '', pct: job ? job.pct : 0, detail: job ? job.detail : '', error: !job && lastError ? lastError.message : '' }; },
+  result: (b) => { clearTimeout(waitT); if (b.ok) { premiereMsg = 'The project is open in Premiere.'; manual = false; notify('Ready in Premiere', project ? project.data.name : ''); } else { premiereMsg = b.error || 'Premiere couldn’t build the project.'; manual = true; log(`premiere: ${b.error}`); } push(); },
+  done: (id, on) => { if (!project) return {}; const s = new Set(project.data.done || []); if (on) s.add(id); else s.delete(id); project.save({ done: [...s] }); push(); return { ok: true }; },
+  change: async (b) => {
+    if (job) return { error: 'SE EDIT is still working.' }; const text = String(b.text || '').trim().slice(0, 4000); if (!text) return { error: 'Say what should change.' };
+    if (b.path) { const dir = path.dirname(path.dirname(b.path)); if (Project.is(dir) && (!project || path.resolve(dir) !== path.resolve(project.dir))) openProject(dir); }
+    if (!project || !project.data.version) return { error: 'Open the video in the SE EDIT app first.' }; if (!settings.secrets.claude) return { error: 'Changes need a Claude key. Add it in the app’s Settings.' };
+    if (b.always) learn(project.data.type, text);
+    startRun({ request: text, where: b.where && b.where.seconds != null ? b.where : null }); return { ok: true };
+  },
+};
+function learn(type, text) { const own = settings.styles[type] || {}; save({ styles: { ...settings.styles, [type]: { ...own, learned: [...(own.learned || []), text].slice(-40) } } }); }
+
+// ---------------------------------------------------------------- the window's requests
+const handlers = {
+  init: () => ({ ...state(), version: app.getVersion(), platform: process.platform, types: TYPES, settings: pub(), styles: Object.fromEntries(Object.keys(STYLES).map((k) => [k, styleFor(k, settings.styles)])), nums: NUMS, stages: STAGES, premiereApps: premiere.find().map((a) => a.name), panel: premiere.versionIn(premiere.target()) }),
+  'project:create': ({ name, type }) => { if (!String(name || '').trim()) throw new Error('Give the video a name.'); if (job) throw new Error('Wait for the current job to finish.'); fs.mkdirSync(projectsDir(), { recursive: true }); openProject(Project.create(projectsDir(), { name, type }).dir); return state(); },
+  'project:open': async (dir) => { if (job) throw new Error('Wait for the current job to finish.'); if (!dir) { const r = await dialog.showOpenDialog(win, { title: 'Open a video’s folder', defaultPath: projectsDir(), properties: ['openDirectory'] }); if (r.canceled) return state(); dir = r.filePaths[0]; } openProject(dir); return state(); },
+  'project:type': (t) => { if (project && TYPES[t] && !job) project.save({ type: t }); push(); },
+  'project:reveal': (k) => shell.openPath(k ? project.path(k) : project.dir),
+  brief: (t) => { if (project) project.setBrief(t); },
+  import: async (paths) => { if (!project) throw new Error('Start a video first.'); if (!paths || !paths.length) { const r = await dialog.showOpenDialog(win, { title: 'Choose a camera card or folder', properties: ['openDirectory', 'multiSelections'] }); if (r.canceled) return null; paths = r.filePaths; }
+    return withJob('import', async (p, signal) => { job.label = 'Copying'; const r = await importMedia(p, paths, { ffprobe: ff('ffprobe'), roles: settings.roles, signal, onProgress: ({ pct, name }) => { job.pct = Math.round(pct); job.detail = name; push(); } }); return { copied: r.copied, skipped: r.skipped, failed: r.failed }; }); },
+  role: ({ key, role }) => { if (!project || job) return; const cams = project.data.cameras; setRole(project, cams, project.data.imports || [], key, role); project.save({ cameras: cams }); save({ roles: { ...settings.roles, [key]: role } }); push(); },
+  run: (o) => { if (!project) throw new Error('Start a video first.'); if (o && o.request && o.always) learn(project.data.type, o.request); if (!(o && o.plain) && !settings.secrets.claude) throw new Error('Add your Claude key in Settings first, or make a plain cut.'); startRun(o || {}); return true; },
+  cancel: () => { if (job) job.abort.abort(); },
+  'need:done': ({ id, done }) => bridgeOn.done(id, done),
+  premiere: () => { if (project && project.data.version) toPremiere(project); }, 'premiere:manual': () => { const r = project.cacheRead(path.join('plans', `v${project.data.version}.json`)); shell.showItemInFolder(path.join(project.dir, r.xml)); },
+  'panel:repair': async () => { const r = await dialog.showMessageBox(win, { type: 'question', buttons: ['Cancel', 'Allow'], defaultId: 1, cancelId: 0, message: 'Let Premiere load panels it can’t verify?', detail: 'Use this only if Window > Extensions in Premiere has no SE EDIT, or the panel is blank. It turns on Adobe’s developer setting for your user account, which also lets other unverified Adobe panels load.' }); if (r.response !== 1) return false; premiere.allowUnverified(); return true; },
+  settings: (p) => { for (const k of ['projectsDir', 'kitDir', 'model', 'openPremiere']) if (p && k in p) settings[k] = p[k]; if (p && 'kitDir' in p) kit = new Kit(kitDir(), unpacked(path.join(__dirname, '..', '..', 'assets', 'sounds'))); save(); push(); return pub(); },
+  secret: ({ name, value }) => { if (!['claude', 'discord', 'github'].includes(name)) return pub(); value = String(value || '').trim(); if (name === 'discord' && value && !/^https:\/\/(\w+\.)?discord(app)?\.com\/api\/webhooks\//.test(value)) throw new Error('That isn’t a Discord webhook link.'); setSecret(name, value); push(); return pub(); },
+  'key:check': async () => { const c = makeClaude(); if (!c) throw new Error('No key saved.'); await c.ask({ content: 'Reply with the word ok.', maxTokens: 1000, effort: 'low' }); return true; },
+  style: ({ type, patch }) => { if (!STYLES[type]) return; const own = patch ? { ...(settings.styles[type] || {}), ...patch } : {}; save({ styles: { ...settings.styles, [type]: own } }); return styleFor(type, settings.styles); },
+  kit: async () => { await kit.scan({ ffprobe: ff('ffprobe'), ffmpeg: ff('ffmpeg') }); return { dir: kitDir(), items: kit.items.map(({ rel, name, type, tags, cleared, duration, from }) => ({ rel, name, type, tags, cleared, duration, from })) }; },
+  'kit:add': async () => { const r = await dialog.showOpenDialog(win, { title: 'Choose folders of music, sounds or graphics', properties: ['openDirectory', 'multiSelections'] }); if (r.canceled) return 0; return kit.add(r.filePaths, os.userInfo().username); },
+  'kit:set': ({ rel, patch }) => kit.set(rel, patch),
+  pick: async (title) => { const r = await dialog.showOpenDialog(win, { title, properties: ['openDirectory', 'createDirectory'] }); return r.canceled ? '' : r.filePaths[0]; },
+  link: (u) => { if (/^https:\/\//.test(u)) shell.openExternal(u); },
+  model: async () => { model = 0; push(); try { await tools.model((x) => { if (Math.round(x) !== model) { model = Math.round(x); push(); } }); } finally { model = null; push(); } return true; },
+  'update:check': async () => { const n = await updater.newest(); return n ? n.version : ''; },
+};
+const pub = () => ({ projectsDir: projectsDir(), kitDir: kitDir(), model: settings.model, openPremiere: settings.openPremiere, has: { claude: !!settings.secrets.claude, discord: !!settings.secrets.discord, github: !!settings.secrets.github } });
+
+// ---------------------------------------------------------------- update first, then the window
+async function updateFirst() {
+  if (DEV || process.env.SE_NO_UPDATE) return false; let s = null;
+  try {
+    const info = await updater.newest(); if (!info) return false;
+    s = new BrowserWindow({ width: 420, height: 190, frame: false, resizable: false, backgroundColor: '#0b0c0f', webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true } });
+    await s.loadFile(path.join(__dirname, '..', 'renderer', 'splash.html')); const skip = new AbortController(); ipcMain.once('splash:skip', () => skip.abort()); s.on('closed', () => skip.abort());
+    const say = (o) => { if (!s.isDestroyed()) s.webContents.send('splash', o); }; say({ version: info.version, pct: 0 });
+    const f = await updater.download(info, (pct) => say({ version: info.version, pct }), skip.signal); say({ version: info.version, pct: 100, installing: true });
+    await updater.install(f, info.version); return true;
+  } catch (e) { log(`update: ${e.message}`); if (e.message !== 'Skipped' && !/fetch failed|timeout|aborted/i.test(e.message)) updateNote = e.message; if (s && !s.isDestroyed()) setTimeout(() => s.destroy(), 1500); return false; }
+}
+function createWindow() {
+  win = new BrowserWindow({ width: 1180, height: 820, minWidth: 900, minHeight: 620, backgroundColor: '#0b0c0f', title: 'SE EDIT', titleBarStyle: MAC ? 'hiddenInset' : 'default', autoHideMenuBar: true, show: false, webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html')); win.once('ready-to-show', () => win.show());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.on('close', (e) => { if (job && !quitting) { const r = dialog.showMessageBoxSync(win, { type: 'question', buttons: ['Keep working', 'Stop and quit'], defaultId: 0, cancelId: 0, message: 'SE EDIT is still working.', detail: 'It keeps what it has finished, so it carries on from there next time.' }); if (r === 0) { e.preventDefault(); return; } job.abort.abort(); } });
+  win.on('closed', () => { win = null; app.quit(); });
+}
+app.on('window-all-closed', () => {});
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.on('before-quit', () => { quitting = true; if (bridge) bridge.stop(); });
+
+app.whenReady().then(async () => {
+  if (!DEV || !MAC) Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
+  if (MAC === false) app.setAppUserModelId('com.stephensentertainment.seedit');
+  load(); tools = new Tools(app.getPath('userData'));
+  updater = new Updater({ dir: path.join(app.getPath('userData'), 'updates'), version: app.getVersion(), platform: process.platform, execPath: process.execPath, pid: process.pid, token: () => secret('github'), quit: () => { quitting = true; app.exit(0); } });
+  if (!TEST && await updateFirst()) return;
+  kit = new Kit(kitDir(), unpacked(path.join(__dirname, '..', '..', 'assets', 'sounds')));
+  browser = new ArticleBrowser({ BrowserWindow, session, log }); bridge = new Bridge(bridgeOn, process.env.SE_BRIDGE_DIR ? { dir: process.env.SE_BRIDGE_DIR } : {}); await bridge.start();
+  for (const [k, fn] of Object.entries(handlers)) ipcMain.handle(k, async (_e, a) => { try { return { ok: true, value: await fn(a) }; } catch (e) { log(`${k}: ${e.message}`); return { ok: false, error: e.message }; } });
+  if (!TEST) { try { const r = premiere.installPanel(DEV ? res('panel') : res('panel')); if (r.error) { premiereMsg = r.error; log(`panel: ${r.error}`); } } catch (e) { log(`panel: ${e.message}`); } }
+  if (TEST) return require('./selftest')({ app, browser, bridge, tools, kit, settings, save, createWindow, getWin: () => win, handlers, startRun, setProject: (d) => openProject(d) });
+  if (settings.recent[0] && Project.is(settings.recent[0])) { try { project = new Project(settings.recent[0]); } catch (_) {} }
+  createWindow(); setInterval(push, 4000);
+});
+

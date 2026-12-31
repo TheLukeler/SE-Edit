@@ -1,0 +1,93 @@
+'use strict';
+// Words with times, from whisper.cpp on this computer. Then phrases, with spoken edit notes picked out.
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const A = require('./audio');
+
+/** Runs whisper on one WAV. Returns [{w, a, b, p}] (seconds). */
+function whisper({ bin, model, wav, prompt = '', language = 'en', threads = 6, signal, onPct = () => {} }) {
+  return new Promise((resolve, reject) => {
+    const base = wav.replace(/\.wav$/i, '');
+    const args = ['-m', model, '-f', wav, '-of', base, '-ojf', '-l', language, '-t', String(threads), '-pp', '-np', '-sns', '-mc', '64'];
+    if (prompt) args.push('--prompt', prompt);
+    const p = spawn(bin, args, { cwd: path.dirname(bin), windowsHide: true });
+    let err = '';
+    const abort = () => { try { p.kill(); } catch (_) {} };
+    if (signal) signal.addEventListener('abort', abort, { once: true });
+    const hear = (d) => { const s = String(d); err = (err + s).slice(-6000); const m = [...s.matchAll(/progress\s*=\s*(\d+)%/g)].pop(); if (m) onPct(Number(m[1])); };
+    p.stdout.on('data', hear); p.stderr.on('data', hear);
+    p.on('error', (e) => reject(new Error(`The transcriber couldn't start (${e.code || e.message}).`)));
+    p.on('close', (code) => {
+      if (signal) signal.removeEventListener('abort', abort);
+      if (signal && signal.aborted) { const e = new Error('Cancelled'); e.cancelled = true; return reject(e); }
+      const f = `${base}.json`;
+      if (code !== 0 || !fs.existsSync(f)) return reject(new Error(`The transcriber stopped (code ${code}). ${err.trim().split('\n').pop() || ''}`));
+      try { resolve(wordsFrom(JSON.parse(fs.readFileSync(f, 'utf8')))); } catch (e) { reject(e); } finally { fs.rmSync(f, { force: true }); }
+    });
+  });
+}
+
+/** whisper's tokens are pieces of words; a leading space starts a new one. */
+function wordsFrom(j) {
+  const out = [];
+  for (const seg of j.transcription || []) {
+    let fresh = true;
+    for (const t of seg.tokens || []) {
+      const x = t.text || '';
+      if (/^\[_.*\]$/.test(x) || /^<\|.*\|>$/.test(x)) continue;
+      const a = t.offsets.from / 1000, b = t.offsets.to / 1000;
+      if (fresh || /^\s/.test(x)) { const w = x.trim(); if (!w) continue; out.push({ w, a, b, p: t.p, n: 1 }); fresh = false; }
+      else if (out.length) { const l = out[out.length - 1]; l.w += x; l.b = Math.max(l.b, b); l.p = (l.p * l.n + t.p) / (l.n + 1); l.n++; }
+    }
+  }
+  for (let i = 0; i < out.length; i++) { delete out[i].n; if (i && out[i].a < out[i - 1].b) out[i - 1].b = Math.max(out[i - 1].a + 0.02, out[i].a); if (out[i].b <= out[i].a) out[i].b = out[i].a + 0.05; }
+  return out.filter((w) => !/^[[(♪].*[\])♪]$/.test(w.w));
+}
+
+const bare = (w) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
+const GHOST = /^(thank you|thanks for watching|thank you for watching|bye|you|subtitles by.*)$/i;
+
+/** "Edit note" at word i? Speech-to-text also writes "editor's note", "edit notes" and "editing note". */
+function isCue(words, i) {
+  const a = bare(words[i].w), b = words[i + 1] ? bare(words[i + 1].w) : '';
+  return /^(edit|edits|editor|editors|editor's|editing)$/.test(a) && /^(note|notes|noted)$/.test(b);
+}
+
+/**
+ * Words -> phrases. A phrase ends at a pause, a finished sentence with a breath after it, or before an edit note.
+ * Each phrase's edges are moved to where its sound really starts and stops.
+ */
+function phrases(words, env, { pause = 0.45, maxLen = 14 } = {}) {
+  const lv = A.levels(env);
+  const heard = words.filter((w) => A.hasSound(env, w.a - 0.1, w.b + 0.1, lv.threshold));
+  const out = [];
+  let cur = null;
+  const close = () => { if (cur) out.push(cur); cur = null; };
+  for (let i = 0; i < heard.length; i++) {
+    const w = heard[i], prev = heard[i - 1];
+    const gap = prev ? w.a - prev.b : 0;
+    const cue = isCue(heard, i);
+    const ended = prev && /[.?!]["']?$/.test(prev.w);
+    if (cur && (cue || gap >= pause || (ended && gap >= 0.12) || (ended && w.b - cur.words[0].a > 6) || w.b - cur.words[0].a > maxLen)) close();
+    if (!cur) cur = { words: [], note: cue };
+    cur.words.push(w);
+  }
+  close();
+  // a note runs on through its following phrases until a clear pause
+  for (let i = 1; i < out.length; i++) {
+    const p = out[i - 1], q = out[i];
+    if (p.note && !q.note && q.words[0].a - p.words[p.words.length - 1].b < 0.9 && !/\bend (of )?note\b/i.test(text(p))) q.note = 'more';
+  }
+  const kept = out.filter((p) => !(GHOST.test(text(p).replace(/[.!]/g, '').trim()) && p.words.reduce((a, w) => a + w.p, 0) / p.words.length < 0.6));
+  return kept.map((p, i) => {
+    const a = p.words[0].a, b = p.words[p.words.length - 1].b;
+    const before = i ? kept[i - 1].words[kept[i - 1].words.length - 1].b : 0;
+    const after = kept[i + 1] ? kept[i + 1].words[0].a : env.length * A.HOP;
+    const [s, e] = A.snap(env, lv.threshold, a, b, Math.min(before, a), Math.max(after, b));
+    return { a: s, b: e, text: text(p), note: p.note || undefined, words: p.words };
+  });
+}
+const text = (p) => p.words.map((w) => w.w).join(' ');
+
+module.exports = { whisper, wordsFrom, phrases, isCue };

@@ -1,0 +1,36 @@
+{
+  "name": "se-edit",
+  "productName": "SE EDIT",
+  "version": "0.1.0",
+  "description": "Builds finished edits as Adobe Premiere projects from raw footage, spoken edit notes and a short brief.",
+  "main": "src/main/main.js",
+  "author": "Stephens Entertainment LLC",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/core.test.js test/panel.test.js test/updater.test.js",
+    "sounds": "node scripts/make-sounds.js"
+  },
+  "dependencies": { "@napi-rs/canvas": "^1.2.1", "onnxruntime-node": "^1.31.1" },
+  "devDependencies": { "electron": "^38.8.6", "electron-builder": "^26.0.0", "zxp-provider": "^2.0.0" },
+  "build": {
+    "appId": "com.stephensentertainment.seedit",
+    "productName": "SE EDIT",
+    "copyright": "Stephens Entertainment LLC",
+    "files": ["src/**/*", "assets/**/*", "package.json"],
+    "asarUnpack": ["assets/fonts/**/*", "assets/models/**/*", "assets/sounds/**/*", "node_modules/@napi-rs/**/*", "node_modules/onnxruntime-node/**/*", "node_modules/onnxruntime-common/**/*"],
+    "directories": { "buildResources": "build", "output": "dist" },
+    "win": {
+      "target": "nsis", "icon": "build/icon.png",
+      "extraResources": [{ "from": "vendor/ffmpeg/win", "to": "ffmpeg", "filter": ["*.exe"] }, { "from": "vendor/whisper/win", "to": "whisper", "filter": ["*.exe", "*.dll"] }, { "from": "vendor/panel", "to": "panel" }],
+      "files": ["!node_modules/onnxruntime-node/bin/napi-v*/darwin/**", "!node_modules/onnxruntime-node/bin/napi-v*/linux/**", "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**"]
+    },
+    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "shortcutName": "SE EDIT" },
+    "mac": {
+      "target": "dir", "category": "public.app-category.video", "icon": "build/icon.png", "identity": null, "hardenedRuntime": false, "minimumSystemVersion": "13.0",
+      "extraResources": [{ "from": "vendor/ffmpeg/mac", "to": "ffmpeg", "filter": ["ffmpeg", "ffprobe"] }, { "from": "vendor/whisper/mac", "to": "whisper", "filter": ["whisper-cli"] }, { "from": "vendor/panel", "to": "panel" }],
+      "files": ["!node_modules/onnxruntime-node/bin/napi-v*/win32/**", "!node_modules/onnxruntime-node/bin/napi-v*/linux/**", "!node_modules/onnxruntime-node/bin/napi-v*/darwin/x64/**"]
+    }
+  }
+}

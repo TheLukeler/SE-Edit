@@ -1,0 +1,3 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><script src="link.js"></script></head><body><script>
+(function tick() { SE.call('/state').then(function (s) { return SE.work(s.job); }).catch(function () {}).then(function () { setTimeout(tick, 3000); }); })();
+</script></body></html>
