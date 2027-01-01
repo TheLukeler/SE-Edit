@@ -21,3 +21,4 @@ table{width:100%;border-collapse:collapse}th{text-align:left;font-weight:500;col
 .f{display:grid;grid-template-columns:200px 1fr;gap:14px;padding:12px 0;align-items:start}.f>b{font-weight:550;padding-top:7px}.nums{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.nums label{font-size:12.5px;color:var(--mut)}
 #toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--p3);border:1px solid var(--line2);border-radius:10px;padding:10px 16px;max-width:640px;opacity:0;pointer-events:none;transition:opacity .2s}#toast.on{opacity:1}
 @media (max-width:980px){.two{grid-template-columns:1fr}}@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.sl{display:grid;grid-template-columns:150px 190px 82px 1fr;gap:14px;align-items:center;padding:5px 0}.sl input{accent-color:var(--acc);width:100%}.sl b{font-weight:600}

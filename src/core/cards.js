@@ -63,7 +63,9 @@ function placeholder({ title, detail, W, H, out }) {
   return save(cv, out);
 }
 
+/** See-through label for clips that are only standing in, so nobody exports one by accident. */
+function standIn({ W, H, out }) { const c = lib(), cv = c.createCanvas(W, H), g = cv.getContext('2d'), u = Math.min(W, H) / 1080; g.font = `900 ${26 * u}px Label`; const t = 'LOW-QUALITY STAND-IN', w = g.measureText(t).width; g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(30 * u, 30 * u, w + 32 * u, 48 * u); g.fillStyle = ORANGE; g.fillText(t, 46 * u, 63 * u); return save(cv, out); }
 function white({ W, H, out }) { const c = lib(), cv = c.createCanvas(W, H), g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); return save(cv, out); }
 async function imageSize(file) { const im = await lib().loadImage(file); return { width: im.width, height: im.height }; }
 
-module.exports = { lib, articleCard, quoteCard, placeholder, white, imageSize };
+module.exports = { lib, articleCard, quoteCard, placeholder, standIn, white, imageSize };

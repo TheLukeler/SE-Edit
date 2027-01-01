@@ -12,6 +12,8 @@ const { buildSequence, near } = require('./build');
 const { toXml } = require('./xmeml');
 const { gather } = require('./gather');
 const { styleFor } = require('./styles');
+const Flair = require('./flair');
+const { Clips } = require('./clips');
 const { encoderArgs } = require('./caps');
 const { run, progressParser } = require('./proc');
 const { probe } = require('./media');
@@ -136,11 +138,11 @@ function steady(deps, c, to, onPct) {
 
 /** The whole run. request: a change to make to the last version; where: { seq, seconds } when he pointed at a spot. */
 async function runVideo(project, deps, { request = '', where = null, plain = false } = {}) {
-  const { onStage, signal } = deps, type = project.data.type, style = styleFor(type, deps.styles);
+  const { onStage, signal } = deps, type = project.data.type, levels = Flair.levelsFor(type, project.data.levels, deps.levels), style = Flair.tune(styleFor(type, deps.styles), levels);
   const m = await analyse(project, deps);
   const kit = deps.kit || [];
-  const ctx = { clips: m.footage, type };
-  const text = P.material({ project: project.data.name, type, style, clips: m.footage, stills: m.stills.filter((s) => ['images', 'graphics'].includes(s.kind)), sounds: m.sounds, sync: m.sync, kit, brief: project.brief() });
+  const ctx = { clips: m.footage, type, levels };
+  const text = P.material({ project: project.data.name, type, style, clips: m.footage, stills: m.stills.filter((s) => ['images', 'graphics'].includes(s.kind)), sounds: m.sounds, sync: m.sync, kit, brief: project.brief(), levels: Flair.describe(levels) });
   onStage('decide', 5, '');
   const prev = project.data.version ? project.cacheRead(path.join('plans', `v${project.data.version}.json`)) : null;
   let raw = null, plan;
@@ -157,7 +159,7 @@ async function runVideo(project, deps, { request = '', where = null, plain = fal
   const { frameFor } = require('./build');
   const F = frameFor(type, m.footage, plan.sequences.flatMap((q) => q.items));
   onStage('gather', 0, '');
-  const assets = await gather({ project, assets: plan.assets, previous: prev ? prev.assets : [], frame: F, claude: plain ? null : deps.claude, page: deps.page, kit, stills: m.stills, clips: m.clips, ytdlp: deps.ytdlp, ffprobe: deps.ffprobe, ffmpeg: deps.ffmpeg, signal, onStep: (i, n, l) => onStage('gather', (i / n) * 100, l) });
+  const assets = await gather({ project, assets: plan.assets, previous: prev ? prev.assets : [], frame: F, claude: plain ? null : deps.claude, page: deps.page, kit, stills: m.stills, clips: m.clips, slow: !!project.data.slow, webClips: deps.ytdlp && (async () => new Clips({ tools: await deps.ytdlp(), ffmpeg: deps.ffmpeg, ffprobe: deps.ffprobe, caps: deps.caps, signal })), ffprobe: deps.ffprobe, ffmpeg: deps.ffmpeg, signal, onStep: (i, n, l) => onStage('gather', (i / n) * 100, l) });
   onStage('gather', 100, '');
 
   onStage('build', 10, '');
@@ -175,7 +177,7 @@ async function runVideo(project, deps, { request = '', where = null, plain = fal
   const needs = sequences.flatMap((q) => q.needs);
   // Premiere's own numbers for every moved picture, so the panel can set them exactly
   const fixes = sequences.flatMap((q) => q.video.flatMap((t, ti) => t.filter((c) => c.motion && !c.motion.from && !c.motion.moves && (c.motion.x || c.motion.y)).map((c) => ({ seq: q.name, track: ti, start: c.start, x: 0.5 + c.motion.x, y: 0.5 + c.motion.y }))));
-  const record = { v, at: new Date().toISOString(), request, raw, summary: plan.summary, notes: plan.notes.map((n) => ({ ...n, text: n.ids.map((id) => { for (const c of m.footage) for (const p of c.phrases || []) if (p.id === id) return p.text; return ''; }).join(' ') })), dropped: plan.dropped, assets, needs, sequences: sequences.map((q) => ({ name: q.name, seconds: q.seconds, frame: q.frame, spans: q.spans })), xml: path.relative(project.dir, xmlFile), fixes };
+  const record = { v, levels, held: plan.held, at: new Date().toISOString(), request, raw, summary: plan.summary, notes: plan.notes.map((n) => ({ ...n, text: n.ids.map((id) => { for (const c of m.footage) for (const p of c.phrases || []) if (p.id === id) return p.text; return ''; }).join(' ') })), dropped: plan.dropped, assets, needs, sequences: sequences.map((q) => ({ name: q.name, seconds: q.seconds, frame: q.frame, spans: q.spans })), xml: path.relative(project.dir, xmlFile), fixes };
   project.cacheWrite(path.join('plans', `v${v}.json`), record);
   project.save({ version: v, state: 'ready', needs, summary: plan.summary, cost: Math.round(((project.data.cost || 0) + ((deps.claude && deps.claude.cost) || 0)) * 100) / 100, history: [...project.data.history, { v, at: record.at, request, seconds: sequences.reduce((a, q) => a + q.seconds, 0) }] });
   onStage('build', 100, '');

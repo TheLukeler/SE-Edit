@@ -29,4 +29,15 @@ function installPanel(from, to = target()) {
 function allowUnverified() {
   for (const v of [11, 12, 13]) { if (WIN) execFileSync('reg', ['add', `HKCU\\Software\\Adobe\\CSXS.${v}`, '/v', 'PlayerDebugMode', '/t', 'REG_SZ', '/d', '1', '/f'], { windowsHide: true }); else execFileSync('/usr/bin/defaults', ['write', `com.adobe.CSXS.${v}`, 'PlayerDebugMode', '1']); }
 }
-module.exports = { find, open, installPanel, allowUnverified, target, versionIn };
+/** H.264 export presets on this computer: [{name, path, own}], best first. */
+function presets(apps = find()) {
+  const out = new Map(), add = (d, own, depth = 5) => { let l = []; try { l = fs.readdirSync(d, { withFileTypes: true }); } catch (_) { return; } for (const e of l) { const f = path.join(d, e.name); if (e.isDirectory()) { if (depth > 0) add(f, own, depth - 1); } else if (/\.epr$/i.test(e.name) && (own || /h\.?264|48323634/i.test(f))) { const name = e.name.replace(/\.epr$/i, ''); if (!out.has(name)) out.set(name, { name, path: f, own }); } } };
+  const docs = path.join(os.homedir(), 'Documents', 'Adobe'), cloud = process.env.OneDrive && path.join(process.env.OneDrive, 'Documents', 'Adobe');
+  for (const d of [docs, cloud].filter(Boolean)) { add(path.join(d, 'Adobe Media Encoder'), true, 3); add(path.join(d, 'Common', 'Assets'), true, 3); }
+  for (const a of apps) { const root = WIN ? path.dirname(a.path) : path.join(a.path, 'Contents'); add(path.join(root, 'Settings', 'IngestPresets', 'Transcode'), false, 1); add(path.join(root, 'MediaIO', 'systempresets'), false, 3); }
+  const rank = (p) => (/match source.*h\.?264.*high/i.test(p.name) ? 0 : /match source.*high/i.test(p.name) ? 1 : /match source/i.test(p.name) ? 2 : 3);
+  return [...out.values()].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+/** The chosen preset, or the best "match source" one. Never guesses a fixed-size preset. */
+function pickPreset(chosen, list = presets()) { if (chosen && fs.existsSync(chosen)) return chosen; const p = list.find((x) => /match source/i.test(x.name) && !/low|medium/i.test(x.name)); return p ? p.path : ''; }
+module.exports = { presets, pickPreset, find, open, installPanel, allowUnverified, target, versionIn };

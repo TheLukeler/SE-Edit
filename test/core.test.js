@@ -78,6 +78,7 @@ test('a whole vlog: import, listen, plan, article, timeline, change', { skip: pr
     assets: [{ id: 'a1', kind: 'article', at: art, seconds: 4, outlet: 'IGN', date: 'December 12', quote: 'the game slipped to 2027', search: 'IGN game delayed 2027' }, { id: 'a2', kind: 'gameplay', at: b, seconds: 1.5, note: 'boss fight' }],
     notes: [], needs: [{ kind: 'question', at: a, text: 'He said "we will cut that". Cut it?' }] };
   });
+  p.save({ levels: { zooms: 5, effects: 5, sounds: 5, broll: 5, music: 5 } });
   const w = fakeWhisper(); const stages = new Set();
   const deps = { ffmpeg: FF, ffprobe: FP, whisper: { bin: w.bin, model: async () => 'm.bin' }, claude, faces: () => FaceDetector.create(), kit: kit.usable(), styles: {}, page, onStage: (s) => stages.add(s), log: () => {} };
   const rec = await runVideo(p, deps);
@@ -94,6 +95,9 @@ test('a whole vlog: import, listen, plan, article, timeline, change', { skip: pr
   const n = claude.asked.length;
   const v2 = await runVideo(p, deps, { request: 'fewer zooms', where: { seq: rec.sequences[0].name, seconds: 1 } });
   assert.equal(v2.v, 2); assert.equal(claude.asked.length, n + 1, 'a change re-uses the listening, watching and articles'); assert.ok(fs.existsSync(path.join(p.dir, rec.xml)), 'version 1 is still there');
+  p.save({ levels: null }); const calm = await runVideo(p, deps), cx = fs.readFileSync(path.join(p.dir, calm.xml), 'utf8');
+  assert.deepEqual(calm.levels, { zooms: 2, effects: 1, sounds: 1, broll: 2, music: 1 }); assert.ok(!/Calm beach|Whoosh|White\.png/.test(cx), 'light by default: no music, sounds or flashes'); assert.ok(calm.held.music && calm.held.effects && calm.held.sounds);
+  assert.match(claude.asked.at(-1).t, /Background music: 1 of 5, off/); assert.match(cx, /IGN/, 'what he asked for stays');
   const plain = await runVideo(p, { ...deps, claude: null }, { plain: true }); assert.ok(plain.sequences[0].seconds > 10);
   p.save({ type: 'short' }); const s = await runVideo(p, deps); assert.equal(s.sequences[0].frame.h, 1920);
   checkXml(fs.readFileSync(path.join(p.dir, s.xml), 'utf8'), () => 1e9);
@@ -149,4 +153,13 @@ test('real speech (recorded from the real transcriber): edges land on the sound,
   const clip = { duration: 23, env: f.env, level: A.levels(f.env), phrases: ph }, ps = B.pieces(clip, ph.filter((p) => !p.note).map((p) => p.id), { gap: 0.28, padIn: 0.09, padOut: 0.16, fillers: true });
   if (process.env.SE_SHOW) console.log(ps.map((p) => `${p.a.toFixed(2)}-${p.b.toFixed(2)}`).join(' ')); assert.ok(!ps.some((p) => p.a < 2.25 && p.b > 2.35), 'the um is cut');
   const kept = ps.reduce((n, p) => n + p.b - p.a, 0); assert.ok(kept > 8 && kept < 14, `${kept}`);
+});
+
+const Flair = require('../src/core/flair');
+test('sliders: all off is clean cuts, asked-for things stay, more is more', () => {
+  const clips = [{ phrases: Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, a: i * 5, b: i * 5 + 5 })) }];
+  const mk = () => ({ sequences: [{ items: Array.from({ length: 40 }, (_, i) => ({ type: 'say', ids: [`p${i}`], zoom: 'punch', fx: [{ type: 'shake', at: `p${i}` }], sfx: [{ use: 'hit', at: `p${i}`, asked: i === 9 }], cover: [{ clip: 'b', in: 0, out: 4, from: `p${i}` }] })), music: [{ from: 0, to: 39, use: 'x' }] }] });
+  const count = (n) => { const p = mk(); Flair.limit(p, { zooms: n, effects: n, sounds: n, broll: n, music: n }, clips); const q = p.sequences[0], sum = (f) => q.items.reduce((a, i) => a + f(i), 0); return { z: sum((i) => i.zoom !== 'none'), f: sum((i) => i.fx.length), s: sum((i) => i.sfx.length), c: sum((i) => i.cover.length), m: q.music.length }; };
+  const r = [1, 2, 3, 4, 5].map(count); assert.deepEqual(r[0], { z: 0, f: 0, s: 1, c: 0, m: 0 }); assert.ok(r[1].z >= 3 && r[1].z <= 7, `${r[1].z}`); assert.equal(r[4].z, 40);
+  for (const k of ['z', 'f', 's', 'c']) for (let i = 1; i < 5; i++) assert.ok(r[i][k] >= r[i - 1][k], `${k} ${i}`);
 });

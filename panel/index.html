@@ -10,14 +10,14 @@ textarea:focus{outline:1px solid #ff7a2f}label{display:flex;gap:6px;margin:6px 0
 <div id="list"></div>
 <footer><textarea id="q" placeholder="What should change? “Cut the airport part.” “Fewer zooms.” “Different song here.”"></textarea>
 <label><input type="checkbox" id="w" checked>“Here” means the playhead</label><label><input type="checkbox" id="a">Do this on every video like this one</label>
-<button id="g">Make the change</button><p class="m" id="h" style="margin:7px 0 0">Changes arrive as a new version. Edits you made by hand stay in the version you made them in.</p></footer>
+<button id="g">Make the change</button><button id="ap" style="margin-top:8px;background:#2f8f5f;color:#fff">Approve and export this timeline</button><p class="m" id="h" style="margin:7px 0 0">Changes arrive as a new version. Edits you made by hand stay in the version you made them in.</p></footer>
 <script src="link.js"></script><script>
 var $ = function (i) { return document.getElementById(i); }, shown = '';
 function clock(s) { return s == null ? '' : Math.floor(s / 60) + ':' + ('0' + Math.floor(s % 60)).slice(-2); }
 function draw(s) {
   $('t').textContent = s.name || 'SE EDIT'; var run = s.running;
   $('s').textContent = s.error ? s.error : run ? s.stage + (s.detail ? ' · ' + s.detail : '') : s.version ? 'Version ' + s.version + (s.open ? ' · ' + s.open + ' to look at' : ' · nothing left to look at') : 'No draft yet';
-  $('s').className = s.error ? 'o' : ''; $('b').style.width = (run ? s.pct : 0) + '%'; $('g').disabled = !!run || !s.version;
+  $('s').className = s.error ? 'o' : ''; $('b').style.width = (run ? s.pct : 0) + '%'; $('g').disabled = !!run || !s.version; $('ap').disabled = !!run || !s.version; if (!sure) $('ap').textContent = s.standIns ? 'Approve, get full quality and export' : 'Approve and export this timeline';
   var k = JSON.stringify(s.needs); if (k === shown) return; shown = k; var l = $('list'); l.textContent = '';
   if (!s.needs.length) { var e = document.createElement('div'); e.className = 'e'; e.textContent = s.version ? 'Nothing needs you. Watch it through and export.' : 'Start a video in the SE EDIT app. When its draft is ready it opens here.'; l.appendChild(e); }
   s.needs.forEach(function (n) {
@@ -31,5 +31,10 @@ $('g').onclick = function () {
   var q = $('q').value.trim(); if (!q) return; $('g').disabled = true;
   SE.host('seWhere').then(function (w) { return SE.call('/change', { text: q, where: $('w').checked ? w : null, path: w.path || '', always: $('a').checked }); }).then(function (r) { if (r.error) { $('h').textContent = r.error; $('g').disabled = false; } else { $('q').value = ''; $('a').checked = false; } }, function () { $('h').textContent = 'Open the SE EDIT app first.'; $('g').disabled = false; });
 };
-(function tick() { SE.call('/state').then(function (s) { draw(s); return SE.work(s.job); }).catch(function () { $('s').textContent = 'Open the SE EDIT app to connect.'; $('g').disabled = true; }).then(function () { setTimeout(tick, 1500); }); })();
+var sure = false;
+$('ap').onclick = function () {
+  $('ap').disabled = true;
+  SE.host('seWhere').then(function (w) { return SE.call('/approve', { seq: w.seq || '', path: w.path || '', sure: sure }); }).then(function (r) { if (r.confirm) { sure = true; $('ap').textContent = 'Yes, export it'; $('h').textContent = r.confirm; $('ap').disabled = false; setTimeout(function () { sure = false; }, 12000); return; } sure = false; $('h').textContent = r.error || 'Approved. Premiere can be left alone now.'; }, function () { $('h').textContent = 'Open the SE EDIT app first.'; });
+};
+(function tick() { SE.state().then(function (s) { draw(s); return SE.work(s.job); }).catch(function () { $('s').textContent = 'Open the SE EDIT app to connect.'; $('g').disabled = true; }).then(function () { setTimeout(tick, 1500); }); })();
 </script></body></html>

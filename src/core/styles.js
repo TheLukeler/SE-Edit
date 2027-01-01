@@ -12,7 +12,7 @@ const STYLES = {
       'Cover jump cuts and explanations with b-roll of what he is talking about. Let good places breathe: a few seconds of b-roll with its own sound between talking sections.',
       'Zoom in a little on a punchline, a reaction or an important line. Most talking has no zoom.',
       'Sound effects are seasoning: a soft whoosh on a change of place, a hit on a big reveal. Never more than about one every 20 seconds.',
-      'Light music under most of it, changing when the place or mood changes, and out completely for a serious or funny beat.',
+      'If there is music, change it when the place or mood changes, and take it out completely for a serious or funny beat.',
     ].join('\n'),
     gap: 0.28, padIn: 0.09, padOut: 0.16, punch: 114, push: 108, voice: -14, music: -34, musicOpen: -24, fillers: true,
   },

@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci --no-audit --no-fund
-      - run: node --test test/panel.test.js test/updater.test.js test/core.test.js
+      - run: node --test test/panel.test.js test/updater.test.js test/finish.test.js test/core.test.js
       - run: node scripts/fetch-ffmpeg.js
       - id: w
         uses: actions/cache@v4

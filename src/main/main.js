@@ -5,6 +5,7 @@ const fs = require('fs'); const os = require('os'); const path = require('path')
 const { Project, TYPES, importMedia, setRole } = require('../core/project');
 const { runVideo, STAGES } = require('../core/runner');
 const { Claude } = require('../core/claude'); const { Kit } = require('../core/kit'); const { STYLES, NUMS, styleFor } = require('../core/styles');
+const Flair = require('../core/flair'); const { Clips, speed, SLOW } = require('../core/clips'); const { finish, standIns, STAGES: FINISH } = require('../core/finish');
 const { FaceDetector } = require('../core/faces'); const { detect } = require('../core/caps');
 const { ArticleBrowser } = require('./browser'); const { Tools } = require('./tools'); const { Updater } = require('./updater'); const { Bridge } = require('./bridge'); const premiere = require('./premiere');
 
@@ -15,11 +16,11 @@ const res = (...p) => (DEV ? path.join(__dirname, '..', '..', 'vendor', ...p) : 
 
 let win = null, bridge, tools, kit, browser, updater, quitting = false, project = null, updateNote = '';
 let job = null;            // { kind:'run'|'import', dir, stage, label, pct, detail, abort }
-let lastError = null, premiereMsg = '', manual = false, caps = null, model = null;
+let speedAt = null, lastError = null, premiereMsg = '', manual = false, caps = null, model = null;
 
 // ---------------------------------------------------------------- settings
 const file = () => path.join(app.getPath('userData'), 'settings.json');
-const DEF = { projectsDir: '', kitDir: '', recent: [], roles: {}, styles: {}, model: 'claude-sonnet-5-6', openPremiere: true, secrets: {} };
+const DEF = { projectsDir: '', kitDir: '', recent: [], roles: {}, styles: {}, model: 'claude-sonnet-5-6', openPremiere: true, preset: '', levels: {}, secrets: {} };
 let settings = { ...DEF };
 const load = () => { try { settings = { ...DEF, ...JSON.parse(fs.readFileSync(file(), 'utf8')) }; } catch (_) {} };
 const save = (p) => { Object.assign(settings, p || {}); fs.mkdirSync(path.dirname(file()), { recursive: true }); fs.writeFileSync(`${file()}.tmp`, JSON.stringify(settings, null, 1)); fs.renameSync(`${file()}.tmp`, file()); };
@@ -36,7 +37,7 @@ let noteCache = { k: '', v: null };
 function view(p) {
   const k = `${p.dir}|${p.data.version}`; if (noteCache.k !== k) noteCache = { k, v: p.data.version ? p.cacheRead(path.join('plans', `v${p.data.version}.json`)) : null };
   const r = noteCache.v;
-  return { dir: p.dir, folder: path.basename(p.dir), name: p.data.name, type: p.data.type, typeLabel: TYPES[p.data.type], version: p.data.version, brief: p.brief(), cameras: p.data.cameras, imports: (p.data.imports || []).length, needs: needsOf(p), summary: p.data.summary || '', notes: r ? r.notes : [], sequences: r ? r.sequences.map((s) => ({ name: s.name, seconds: s.seconds })) : [], history: p.data.history, cost: p.data.cost || 0 };
+  return { dir: p.dir, folder: path.basename(p.dir), name: p.data.name, type: p.data.type, typeLabel: TYPES[p.data.type], version: p.data.version, brief: p.brief(), cameras: p.data.cameras, imports: (p.data.imports || []).length, needs: needsOf(p), summary: p.data.summary || '', notes: r ? r.notes : [], sequences: r ? r.sequences.map((s) => ({ name: s.name, seconds: s.seconds })) : [], history: p.data.history, levels: Flair.levelsFor(p.data.type, p.data.levels, settings.levels), draftLevels: r ? r.levels : null, slow: !!p.data.slow, standIns: p.data.version ? standIns(p).length : 0, exports: p.data.exports || [], built: fs.existsSync(p.path('project', `${p.data.name}.prproj`)), cost: p.data.cost || 0 };
 }
 function state() {
   return { project: project ? view(project) : null, job: job && { kind: job.kind, dir: job.dir, stage: job.stage, label: job.label, pct: job.pct, detail: job.detail }, error: lastError, premiere: { connected: bridge && bridge.connected(), message: premiereMsg, manual }, recent: settings.recent.filter((d) => fs.existsSync(d)).map((d) => ({ dir: d, name: path.basename(d) })), model: tools.hasModel() ? 'ready' : model ? model : 'missing', hasKey: !!settings.secrets.claude, updateNote };
@@ -63,7 +64,7 @@ function startRun({ request = '', where = null, plain = false } = {}) {
       ffmpeg: ff('ffmpeg'), ffprobe: ff('ffprobe'), caps, claude: plain ? null : makeClaude(), signal, log,
       whisper: { bin: whisperBin(), model: () => tools.model((x) => { job.detail = `Getting the speech model, once: ${Math.round(x)}%`; push(); }, signal) },
       faces: () => FaceDetector.create({ modelPath: unpacked(path.join(__dirname, '..', '..', 'assets', 'models', 'face_detection_yunet_2023mar.onnx')) }),
-      kit: kit.usable(), styles: settings.styles, page: browser, ytdlp: () => tools.ytdlp(ff('ffmpeg')),
+      kit: kit.usable(), styles: settings.styles, levels: settings.levels, page: browser, ytdlp: () => tools.ytdlp(ff('ffmpeg')),
       onStage: (s, pct, detail) => { if (!job) return; job.stage = s; job.label = STAGES.find((x) => x[0] === s)[1]; job.pct = Math.round(pct); job.detail = detail || ''; push(); },
     }, { request, where, plain });
     browser.close();
@@ -73,6 +74,27 @@ function startRun({ request = '', where = null, plain = false } = {}) {
     if (settings.openPremiere && !TEST) toPremiere(p, rec);
     return rec;
   });
+}
+
+/** Approve: full quality for what's in the timeline, swap, check, export. Needs Premiere, so it's opened if it isn't. */
+function startFinish(sequence) {
+  return withJob('finish', async (p, signal) => {
+    premiereMsg = ''; manual = false; const key = { full: FINISH[0][1], swap: FINISH[1][1], export: FINISH[2][1] };
+    if (!bridge.connected()) { const apps = premiere.find(); if (!apps.length) throw new Error('Premiere wasn’t found on this computer.'); premiere.open(apps[0]); job.label = 'Opening Premiere'; push(); }
+    const r = await finish(p, {
+      ask: (j) => bridge.ask(j, { signal }), signal, ffprobe: ff('ffprobe'), preset: () => premiere.pickPreset(settings.preset), wait: (ms) => new Promise((ok) => { const t = setTimeout(ok, ms); signal.addEventListener('abort', () => { clearTimeout(t); ok(); }, { once: true }); }),
+      clips: async () => { if (!caps) caps = await detect(ff('ffmpeg')); return new Clips({ tools: await tools.ytdlp(ff('ffmpeg')), ffmpeg: ff('ffmpeg'), ffprobe: ff('ffprobe'), caps, signal }); },
+      onStage: (s, pct, detail) => { if (!job) return; job.stage = s; job.label = key[s]; job.pct = Math.round(pct); job.detail = detail || ''; push(); },
+    }, { sequence });
+    if (project && project.dir === p.dir) project = new Project(p.dir);
+    const warn = r.made.filter((m) => m.warn).map((m) => m.warn).join('. '); premiereMsg = warn ? `Exported, but ${warn}.` : ''; notify('Final video exported', `${p.data.name}: ${r.made.map((m) => path.basename(m.file)).join(', ')}${warn ? `. Check it: ${warn}` : ''}`); return r;
+  });
+}
+function approve({ sequence, sure }) {
+  if (job) return { error: 'SE EDIT is still working.' }; if (!project || !project.data.version) return { error: 'There’s no draft yet.' };
+  const open = needsOf(project).filter((n) => !n.done && (!sequence || n.sequence === sequence)), gone = open.filter((n) => n.kind === 'missing').length;
+  if (open.length && !sure) return { confirm: `${open.length} thing${open.length === 1 ? ' is' : 's are'} still unticked${gone ? `, and ${gone} placeholder${gone === 1 ? '' : 's'} may still be showing` : ''}. Press again to export anyway.` };
+  startFinish(sequence); return { ok: true };
 }
 
 let waitT = null;
@@ -85,8 +107,9 @@ function toPremiere(p, rec) {
 }
 
 const bridgeOn = {
-  state: () => { const p = project; if (!p) return { name: '', version: 0, needs: [], open: 0 }; const n = needsOf(p); return { name: p.data.name, version: p.data.version, needs: n, open: n.filter((x) => !x.done).length, running: !!job, stage: job ? job.label || 'Working' : '', pct: job ? job.pct : 0, detail: job ? job.detail : '', error: !job && lastError ? lastError.message : '' }; },
+  state: () => { const p = project; if (!p) return { name: '', version: 0, needs: [], open: 0 }; const n = needsOf(p); return { name: p.data.name, version: p.data.version, needs: n, standIns: project.data.version ? standIns(project).length : 0, open: n.filter((x) => !x.done).length, running: !!job, stage: job ? job.label || 'Working' : '', pct: job ? job.pct : 0, detail: job ? job.detail : '', error: !job && lastError ? lastError.message : '' }; },
   result: (b) => { clearTimeout(waitT); if (b.ok) { premiereMsg = 'The project is open in Premiere.'; manual = false; notify('Ready in Premiere', project ? project.data.name : ''); } else { premiereMsg = b.error || 'Premiere couldn’t build the project.'; manual = true; log(`premiere: ${b.error}`); } push(); },
+  approve: async (b) => { if (b.path) { const dir = path.dirname(path.dirname(b.path)); if (Project.is(dir) && !job && (!project || path.resolve(dir) !== path.resolve(project.dir))) openProject(dir); } if (!b.seq) return { error: 'Click the timeline you want to export first.' }; return approve({ sequence: b.seq, sure: b.sure }); },
   done: (id, on) => { if (!project) return {}; const s = new Set(project.data.done || []); if (on) s.add(id); else s.delete(id); project.save({ done: [...s] }); push(); return { ok: true }; },
   change: async (b) => {
     if (job) return { error: 'SE EDIT is still working.' }; const text = String(b.text || '').trim().slice(0, 4000); if (!text) return { error: 'Say what should change.' };
@@ -100,11 +123,18 @@ function learn(type, text) { const own = settings.styles[type] || {}; save({ sty
 
 // ---------------------------------------------------------------- the window's requests
 const handlers = {
-  init: () => ({ ...state(), version: app.getVersion(), platform: process.platform, types: TYPES, settings: pub(), styles: Object.fromEntries(Object.keys(STYLES).map((k) => [k, styleFor(k, settings.styles)])), nums: NUMS, stages: STAGES, premiereApps: premiere.find().map((a) => a.name), panel: premiere.versionIn(premiere.target()) }),
-  'project:create': ({ name, type }) => { if (!String(name || '').trim()) throw new Error('Give the video a name.'); if (job) throw new Error('Wait for the current job to finish.'); fs.mkdirSync(projectsDir(), { recursive: true }); openProject(Project.create(projectsDir(), { name, type }).dir); return state(); },
+  init: () => ({ ...state(), version: app.getVersion(), platform: process.platform, types: TYPES, settings: pub(), styles: Object.fromEntries(Object.keys(STYLES).map((k) => [k, styleFor(k, settings.styles)])), nums: NUMS, sliders: Flair.SLIDERS, levelNames: Flair.LEVELS, levelDefaults: Object.fromEntries(Object.keys(TYPES).map((k) => [k, Flair.levelsFor(k, null, settings.levels)])), stages: STAGES, premiereApps: premiere.find().map((a) => a.name), panel: premiere.versionIn(premiere.target()) }),
+  'project:create': ({ name, type, levels, slow }) => { if (!String(name || '').trim()) throw new Error('Give the video a name.'); if (job) throw new Error('Wait for the current job to finish.'); fs.mkdirSync(projectsDir(), { recursive: true }); openProject(Project.create(projectsDir(), { name, type }).dir); project.save({ levels: Flair.levelsFor(type, levels, settings.levels), slow: !!slow }); push(); return state(); },
   'project:open': async (dir) => { if (job) throw new Error('Wait for the current job to finish.'); if (!dir) { const r = await dialog.showOpenDialog(win, { title: 'Open a video’s folder', defaultPath: projectsDir(), properties: ['openDirectory'] }); if (r.canceled) return state(); dir = r.filePaths[0]; } openProject(dir); return state(); },
-  'project:type': (t) => { if (project && TYPES[t] && !job) project.save({ type: t }); push(); },
+  'project:type': (t) => { if (project && TYPES[t] && !job) project.save({ type: t, levels: Flair.levelsFor(t, null, settings.levels) }); push(); },
   'project:reveal': (k) => shell.openPath(k ? project.path(k) : project.dir),
+  levels: (l) => { if (project && !job) { project.save({ levels: Flair.levelsFor(project.data.type, l, settings.levels) }); push(); } },
+  'levels:default': ({ type, levels }) => { if (TYPES[type]) save({ levels: { ...settings.levels, [type]: Flair.levelsFor(type, levels) } }); return Flair.levelsFor(type, null, settings.levels); },
+  slow: (on) => { if (project && !job) { project.save({ slow: !!on }); push(); } },
+  speed: async () => { if (!speedAt || Date.now() - speedAt.at > 600000) speedAt = { at: Date.now(), mbps: await speed() }; return { mbps: speedAt.mbps, slow: speedAt.mbps != null && speedAt.mbps < SLOW }; },
+  approve: ({ sure }) => approve({ sure }),
+  presets: () => ({ list: premiere.presets().map(({ name, path: p, own }) => ({ name, path: p, own })), using: premiere.pickPreset(settings.preset) }),
+  'export:reveal': (f) => { const p = path.join(project.dir, f); if (fs.existsSync(p)) shell.showItemInFolder(p); },
   brief: (t) => { if (project) project.setBrief(t); },
   import: async (paths) => { if (!project) throw new Error('Start a video first.'); if (!paths || !paths.length) { const r = await dialog.showOpenDialog(win, { title: 'Choose a camera card or folder', properties: ['openDirectory', 'multiSelections'] }); if (r.canceled) return null; paths = r.filePaths; }
     return withJob('import', async (p, signal) => { job.label = 'Copying'; const r = await importMedia(p, paths, { ffprobe: ff('ffprobe'), roles: settings.roles, signal, onProgress: ({ pct, name }) => { job.pct = Math.round(pct); job.detail = name; push(); } }); return { copied: r.copied, skipped: r.skipped, failed: r.failed }; }); },
@@ -114,7 +144,7 @@ const handlers = {
   'need:done': ({ id, done }) => bridgeOn.done(id, done),
   premiere: () => { if (project && project.data.version) toPremiere(project); }, 'premiere:manual': () => { const r = project.cacheRead(path.join('plans', `v${project.data.version}.json`)); shell.showItemInFolder(path.join(project.dir, r.xml)); },
   'panel:repair': async () => { const r = await dialog.showMessageBox(win, { type: 'question', buttons: ['Cancel', 'Allow'], defaultId: 1, cancelId: 0, message: 'Let Premiere load panels it can’t verify?', detail: 'Use this only if Window > Extensions in Premiere has no SE EDIT, or the panel is blank. It turns on Adobe’s developer setting for your user account, which also lets other unverified Adobe panels load.' }); if (r.response !== 1) return false; premiere.allowUnverified(); return true; },
-  settings: (p) => { for (const k of ['projectsDir', 'kitDir', 'model', 'openPremiere']) if (p && k in p) settings[k] = p[k]; if (p && 'kitDir' in p) kit = new Kit(kitDir(), unpacked(path.join(__dirname, '..', '..', 'assets', 'sounds'))); save(); push(); return pub(); },
+  settings: (p) => { for (const k of ['projectsDir', 'kitDir', 'model', 'openPremiere', 'preset']) if (p && k in p) settings[k] = p[k]; if (p && 'kitDir' in p) kit = new Kit(kitDir(), unpacked(path.join(__dirname, '..', '..', 'assets', 'sounds'))); save(); push(); return pub(); },
   secret: ({ name, value }) => { if (!['claude', 'discord', 'github'].includes(name)) return pub(); value = String(value || '').trim(); if (name === 'discord' && value && !/^https:\/\/(\w+\.)?discord(app)?\.com\/api\/webhooks\//.test(value)) throw new Error('That isn’t a Discord webhook link.'); setSecret(name, value); push(); return pub(); },
   'key:check': async () => { const c = makeClaude(); if (!c) throw new Error('No key saved.'); await c.ask({ content: 'Reply with the word ok.', maxTokens: 1000, effort: 'low' }); return true; },
   style: ({ type, patch }) => { if (!STYLES[type]) return; const own = patch ? { ...(settings.styles[type] || {}), ...patch } : {}; save({ styles: { ...settings.styles, [type]: own } }); return styleFor(type, settings.styles); },
@@ -126,7 +156,7 @@ const handlers = {
   model: async () => { model = 0; push(); try { await tools.model((x) => { if (Math.round(x) !== model) { model = Math.round(x); push(); } }); } finally { model = null; push(); } return true; },
   'update:check': async () => { const n = await updater.newest(); return n ? n.version : ''; },
 };
-const pub = () => ({ projectsDir: projectsDir(), kitDir: kitDir(), model: settings.model, openPremiere: settings.openPremiere, has: { claude: !!settings.secrets.claude, discord: !!settings.secrets.discord, github: !!settings.secrets.github } });
+const pub = () => ({ projectsDir: projectsDir(), kitDir: kitDir(), model: settings.model, openPremiere: settings.openPremiere, preset: settings.preset, has: { claude: !!settings.secrets.claude, discord: !!settings.secrets.discord, github: !!settings.secrets.github } });
 
 // ---------------------------------------------------------------- update first, then the window
 async function updateFirst() {

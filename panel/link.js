@@ -13,10 +13,11 @@ var SE = (function () {
     return fetch('http://127.0.0.1:' + info.port + path, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-se-key': info.key }, body: body ? JSON.stringify(body) : undefined })
       .then(function (r) { if (r.status === 401) { info = null; throw new Error('closed'); } return r.json(); }, function () { info = null; throw new Error('closed'); });
   }
-  var busy = false;
+  var busy = '';
+  var does = { build: 'seBuild', used: 'seUsed', swap: 'seSwap', export: 'seExport' };
   function work(job) {
-    if (!job || busy) return Promise.resolve(); busy = true;
-    return host('seBuild', [JSON.stringify(job)]).then(function (r) { busy = false; return call('/result', { id: job.id, ok: !!r.ok, error: r.error || '', detail: r }); }, function () { busy = false; });
+    if (!job || busy) return Promise.resolve(); busy = job.id;
+    return host(does[job.type] || 'seBuild', [JSON.stringify(job)]).then(function (r) { busy = ''; return call('/result', { id: job.id, ok: !!r.ok, error: r.error || '', detail: r }); }, function () { busy = ''; });
   }
-  return { host: host, call: call, work: work };
+  return { host: host, call: call, work: work, state: function () { return call('/state' + (busy ? '?busy=' + busy : '')); } };
 })();

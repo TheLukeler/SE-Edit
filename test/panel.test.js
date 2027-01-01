@@ -19,5 +19,16 @@ test('first draft builds a project; the next version joins it', () => {
   JSON.parse(w.ctx.seBuild(job(2))); assert.equal(w.calls.filter((c) => c[0] === 'import').length, 1, 'asking twice doesn’t import twice');
   const at = JSON.parse(w.ctx.seWhere()); assert.equal(at.seconds, 2.5); assert.equal(at.seq, 'Vlog v2'); w.ctx.seGo('Vlog v1', 3); assert.deepEqual(w.calls.at(-1), ['go', String(3 * T)]);
 });
+test('approve: finds what is really used, swaps every copy, exports, and never claims success without a file', () => {
+  const files = new Set(['/p.prproj', '/full.mp4', '/preset.epr']), log = []; const item = (n, m) => ({ name: n, m, nodeId: n, isSequence: () => false, getMediaPath() { return this.m; }, changeMediaPath(p) { this.m = p; log.push(['swap', n]); return true; }, refreshMedia() {} });
+  const a = item('a', '/stand.mp4'), a2 = item('a2', '/stand.mp4'), cam = item('cam', '/C0001.mp4'), unused = item('u', '/other.mp4'), list = (...x) => Object.assign({ numItems: x.length, numTracks: x.length }, x);
+  const inner = { name: 'inner', sequenceID: 's2', projectItem: { nodeId: 'n2' }, videoTracks: list({ clips: list({ projectItem: a }) }), audioTracks: list() }, nest = { nodeId: 'n2', isSequence: () => true };
+  const seq = { name: 'V v1', sequenceID: 's1', projectItem: { nodeId: 'n1' }, videoTracks: list({ clips: list({ projectItem: cam }, { projectItem: nest }) }), audioTracks: list(), frameSizeHorizontal: 1920, frameSizeVertical: 1080, end: String(10 * T), exportAsMediaDirect: (o) => { log.push(['export', o]); if (o !== '/bad.mp4') files.add(o); return 'x'; } };
+  const app = { project: { path: '/p.prproj', sequences: Object.assign({ numSequences: 2 }, [seq, inner]), rootItem: { children: list(cam, unused, { children: list(a, a2), getMediaPath: () => '' }) }, save() {}, openSequence() {} } };
+  const ctx = { app, File: function File(p) { this.fsName = p; this.exists = files.has(p); this.length = 1e6; this.name = p; this.displayName = p.slice(1); }, eval, Math, Number, String }; vm.createContext(ctx); vm.runInContext(src, ctx); const call = (f, o) => JSON.parse(ctx[f](JSON.stringify({ prproj: '/p.prproj', ...o })));
+  assert.deepEqual(call('seUsed', { sequences: ['V v1'] }).files.sort(), ['/C0001.mp4', '/stand.mp4'], 'nested timelines count, unused clips don’t');
+  assert.equal(call('seSwap', { pairs: [{ from: '/stand.mp4', to: '/full.mp4' }] }).swapped, 2); assert.deepEqual([a.m, a2.m, cam.m, a.name], ['/full.mp4', '/full.mp4', '/C0001.mp4', 'full.mp4']); assert.equal(call('seSwap', { pairs: [{ from: '/x', to: '/gone.mp4' }] }).ok, false);
+  assert.deepEqual(call('seExport', { sequence: 'V v1', out: '/out.mp4', preset: '/preset.epr' }), { ok: true, width: 1920, height: 1080, seconds: 10 }); assert.equal(call('seExport', { sequence: 'V v1', out: '/bad.mp4', preset: '/preset.epr' }).ok, false);
+});
 test('when Premiere refuses, it says so', () => { const w = world({ exists: ['/v1.xml'], open: false }); assert.match(JSON.parse(w.ctx.seBuild(job(1))).error, /did not build/); assert.match(JSON.parse(world().ctx.seBuild(job(1))).error, /missing/); });
 test('old JavaScript only: nothing Premiere’s engine can’t read', () => { assert.ok(!/\b(let|const)\s|=>|`|JSON\./.test(src.replace(/\/\/.*$/gm, ''))); });

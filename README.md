@@ -2,9 +2,12 @@
 
 Stephens Entertainment's in-house editor. Give it raw footage, spoken edit notes and a short brief. It builds the edit as an Adobe Premiere project, packaged with every asset, for a person to polish and export. Windows (NVIDIA) and Mac (Apple Silicon).
 
-## What's new in 0.1.2
+## What's new in 0.2.0
 
-- A much smaller Windows download, so updates are quicker on slow WiFi.
+- Sliders for zooms, visual effects, sound effects, b-roll and music. All off is clean cuts. Vlogs start light, with no music.
+- Slow WiFi mode: web clips come in at 360p, and SE EDIT checks the connection for you.
+- Approve and export: full quality for what's in the final cut, swapped in, checked, and exported by Premiere.
+- Web clips come in at up to 4K when the video is 4K.
 
 ## How it works
 
@@ -18,6 +21,8 @@ Stephens Entertainment's in-house editor. Give it raw footage, spoken edit notes
 | `claude.js`, `plan.js`, `styles.js` | What Claude is asked, and checks on its answer |
 | `gather.js`, `match.js`, `cards.js` | Articles, quotes, trailers, placeholders |
 | `build.js`, `xmeml.js` | The timeline, written as Final Cut Pro 7 XML |
+| `flair.js` | The sliders, and the limits that hold Claude to them |
+| `clips.js`, `finish.js` | Web clips and their stand-ins; approve, swap, check, export |
 | `runner.js` | One video from start to finish; every step is cached in `SE EDIT data` |
 
 `src/main` is the app: `updater.js` (update on open), `browser.js` (article captures), `bridge.js` (the link to Premiere), `premiere.js` (finds Premiere, installs the panel). `panel/` is the Premiere panel (CEP): `jsx/host.jsx` runs inside Premiere and must stay old JavaScript.

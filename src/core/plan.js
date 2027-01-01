@@ -1,6 +1,7 @@
 'use strict';
 // What Claude is asked, and the checks its answer has to pass before anything is built from it.
 const { faceBetween } = require('./look');
+const { limit } = require('./flair');
 
 const LOOK_SYSTEM = 'You watch raw footage for a video editor. You are given contact sheets: small stills with the clip id and time (seconds) in the corner of each. Describe only what you can see. Answer with JSON only.';
 
@@ -54,6 +55,7 @@ const HOW = `How the pieces work:
 - "play": an asset (a trailer or a video clip) that takes over the screen with its sound, for "seconds".
 - "assets" with "at" appear over the talking from that phrase for "seconds". Every asset must have a reason in what is said, in a note or in the brief.
 - "zoom": punch = a fixed closer framing, push = a slow move in. Default none.
+- Any cover, fx, sfx or music Luke asked for by name carries "asked": true; a zoom he asked for carries "zoomAsked": true on its item.
 - "music" "from"/"to" are item numbers in "items" (0 is the first). "use" is a track name from the kit or a mood. Leave gaps where music should drop out.
 - "sfx" "use" is a name from the kit or a kind: whoosh, hit, riser, pop, click, ding, boom, glitch.
 - Phrases marked [NOTE] are Luke speaking to you, the editor. Follow each one at that point in the video, list every one in "notes", and never put a [NOTE] phrase in the video. If you can't follow one, say why in "did" and set "open": true.
@@ -67,11 +69,12 @@ const HOW = `How the pieces work:
 const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 
 /** Everything Claude needs to know about the shoot, as text. */
-function material({ project, type, style, clips, stills, sounds, sync, kit, brief }) {
+function material({ project, type, style, clips, stills, sounds, sync, kit, brief, levels }) {
   const L = [];
   L.push(`# The video\nName: ${project}\nKind: ${style.label}`);
   L.push(`# Luke's brief\n${brief && brief.trim() ? brief.trim() : '(none: use the style sheet)'}`);
   L.push(`# Style sheet\n${style.rules}`);
+  if (levels) L.push(levels);
   if (style.learned) L.push(`# Standing notes from earlier videos\n${style.learned.map((x) => `- ${x}`).join('\n')}`);
   if (type === 'short') L.push('# How many\nMake one sequence per short. Between 1 and 5, only as many as are really strong. Each sequence stands alone.');
   else L.push('# How many\nExactly one sequence.');
@@ -91,7 +94,7 @@ function material({ project, type, style, clips, stills, sounds, sync, kit, brie
   if (sync && sync.length) L.push(`# Same moment, two cameras\n${sync.map((s) => `${s.b} filmed the same moment as ${s.a} (usable as "angle" on ${s.a} items)`).join('\n')}`);
   if (stills.length) L.push(`# Pictures in the folder\n${stills.map((s) => `${s.name} (${s.kind})`).join('\n')}`);
   if (sounds.filter((s) => s.kind === 'voice').length) L.push(`# Voiceover files in the folder (a person has to place these)\n${sounds.filter((s) => s.kind === 'voice').map((s) => s.name).join('\n')}`);
-  L.push(`# The kit\n${kit && kit.length ? kit.map((k) => `${k.type}: ${k.name}${k.tags ? ` (${k.tags})` : ''}`).join('\n') : '(no music in the kit: leave "music" empty)'}`);
+  L.push(`# The kit\n${kit && kit.length ? kit.map((k) => `${k.type}: ${k.name}${k.tags ? ` (${k.tags})` : ''}`).join('\n') : '(nothing in the kit: leave "music" and "sfx" empty)'}`);
   return L.join('\n\n');
 }
 
@@ -103,7 +106,7 @@ const arr = (x) => (Array.isArray(x) ? x : []);
 const num = (x, d) => (Number.isFinite(Number(x)) ? Number(x) : d);
 
 /** Makes Claude's plan safe to build: unknown ids go, times are kept inside the clips, notes never reach the video. */
-function checkPlan(plan, { clips, type }) {
+function checkPlan(plan, { clips, type, levels }) {
   if (!plan || !Array.isArray(plan.sequences) || !plan.sequences.length) throw new Error('"sequences" is missing or empty');
   const byId = new Map(clips.map((c) => [c.id, c]));
   const phrase = new Map();
@@ -137,22 +140,22 @@ function checkPlan(plan, { clips, type }) {
             if (items.length || ids.length > 3) ids.forEach((x) => said.add(x));      // a short tease at the start may come back later
             const inside = (x) => ids.includes(x);
             keep = {
-              type: 'say', clip: a.c.id, ids, zoom, section: String(it.section || '').slice(0, 80), why: String(it.why || '').slice(0, 160),
+              type: 'say', clip: a.c.id, ids, zoom, zoomAsked: !!it.zoomAsked, section: String(it.section || '').slice(0, 80), why: String(it.why || '').slice(0, 160),
               angle: byId.has(it.angle) && it.angle !== a.c.id ? it.angle : undefined,
               cover: arr(it.cover).map((v) => {
                 const c = byId.get(v.clip); if (!c) return null;
                 const i = Math.max(0, num(v.in, 0)), o = Math.min(c.duration, num(v.out, i + 4));
-                return o - i >= 0.6 ? { clip: v.clip, in: i, out: o, from: inside(v.from) ? v.from : ids[0] } : null;
+                return o - i >= 0.6 ? { clip: v.clip, in: i, out: o, from: inside(v.from) ? v.from : ids[0], asked: !!v.asked } : null;
               }).filter(Boolean),
-              fx: arr(it.fx).filter((x) => ['shake', 'flash'].includes(x.type) && inside(x.at)).map((x) => ({ type: x.type, at: x.at })),
-              sfx: arr(it.sfx).filter((x) => x && x.use).map((x) => ({ use: String(x.use).slice(0, 80), at: inside(x.at) ? x.at : ids[0] })),
+              fx: arr(it.fx).filter((x) => ['shake', 'flash'].includes(x.type) && inside(x.at)).map((x) => ({ type: x.type, at: x.at, asked: !!x.asked })),
+              sfx: arr(it.sfx).filter((x) => x && x.use).map((x) => ({ use: String(x.use).slice(0, 80), at: inside(x.at) ? x.at : ids[0], asked: !!x.asked })),
             };
           }
         }
       } else if (it.show) {
         const c = byId.get(it.show);
         const i = c ? Math.max(0, Math.min(c.duration - 0.5, num(it.in, 0))) : 0, o = c ? Math.min(c.duration, num(it.out, i + 4)) : 0;
-        if (c && o - i >= 0.4) keep = { type: 'show', clip: c.id, in: i, out: o, sound: ['low', 'mute'].includes(it.sound) ? it.sound : 'natural', zoom, section: String(it.section || '').slice(0, 80), sfx: arr(it.sfx).filter((x) => x && x.use).map((x) => ({ use: String(x.use).slice(0, 80) })) };
+        if (c && o - i >= 0.4) keep = { type: 'show', clip: c.id, in: i, out: o, sound: ['low', 'mute'].includes(it.sound) ? it.sound : 'natural', zoom, zoomAsked: !!it.zoomAsked, section: String(it.section || '').slice(0, 80), sfx: arr(it.sfx).filter((x) => x && x.use).map((x) => ({ use: String(x.use).slice(0, 80), asked: !!x.asked })) };
         else dropped.push(`item ${k}: can't show ${it.show}`);
       } else if (it.play) {
         if (assetIds.has(it.play)) keep = { type: 'play', asset: it.play, seconds: Math.max(1, Math.min(120, num(it.seconds, 8))), section: String(it.section || '').slice(0, 80) };
@@ -161,7 +164,7 @@ function checkPlan(plan, { clips, type }) {
       if (keep) { renumber.set(k, items.length); items.push(keep); }
     });
     const near = (k, dir) => { let i = Math.round(num(k, 0)); while (i >= 0 && i < arr(q.items).length && !renumber.has(i)) i += dir; return renumber.has(i) ? renumber.get(i) : dir > 0 ? items.length - 1 : 0; };
-    const music = arr(q.music).filter((m) => m && m.use).map((m) => ({ from: near(m.from, 1), to: near(m.to ?? arr(q.items).length - 1, -1), use: String(m.use).slice(0, 120), quiet: !!m.quiet })).filter((m) => m.to >= m.from);
+    const music = arr(q.music).filter((m) => m && m.use).map((m) => ({ from: near(m.from, 1), to: near(m.to ?? arr(q.items).length - 1, -1), use: String(m.use).slice(0, 120), quiet: !!m.quiet, asked: !!m.asked })).filter((m) => m.to >= m.from);
     return { name: String(q.name || `Part ${qi + 1}`).slice(0, 60), items, music };
   }).filter((q) => q.items.length);
   if (!sequences.length) throw new Error(`nothing in the plan could be used (${dropped.slice(0, 4).join('; ')})`);
@@ -170,11 +173,12 @@ function checkPlan(plan, { clips, type }) {
   const covered = new Set(notes.flatMap((n) => n.ids));
   for (const { c, p, i } of phrase.values()) if (p.note === true && !covered.has(p.id)) { const ids = [p.id]; for (let k = i + 1; c.phrases[k] && c.phrases[k].note === 'more'; k++) ids.push(c.phrases[k].id); notes.push({ ids, did: 'Not handled', open: true }); }
   const needs = arr(plan.needs).map((n) => ({ at: phrase.has(n.at) ? n.at : undefined, kind: ['check', 'sponsor', 'question', 'private'].includes(n.kind) ? n.kind : 'check', text: String(n.text || '').slice(0, 300) })).filter((n) => n.text);
-  return { summary: String(plan.summary || '').slice(0, 500), sequences, assets, notes, needs, dropped };
+  const held = levels ? limit({ sequences }, levels, clips) : null;
+  return { summary: String(plan.summary || '').slice(0, 500), sequences, assets, notes, needs, dropped, held };
 }
 
 /** A plain cut with no Claude: everything said, in order, dead air out. Used when Claude can't be reached. */
-function plainPlan({ clips, type }) {
+function plainPlan({ clips, type, levels }) {
   const items = [];
   const talk = clips.filter((c) => ['main', 'hero', 'other'].includes(c.kind) && c.phrases && c.phrases.some((p) => !p.note));
   const quiet = clips.filter((c) => ['hero', 'other', 'main'].includes(c.kind) && !(c.phrases || []).length && !c.sameAs);
@@ -187,7 +191,7 @@ function plainPlan({ clips, type }) {
     if (quiet[q]) { const b = quiet[q++]; items.push({ show: b.id, in: b.duration * 0.25, out: Math.min(b.duration, b.duration * 0.25 + 4), sound: 'natural' }); }
   }
   if (!items.length) for (const b of quiet.slice(0, 40)) items.push({ show: b.id, in: b.duration * 0.2, out: Math.min(b.duration, b.duration * 0.2 + 5), sound: 'natural' });
-  return checkPlan({ summary: 'A plain cut with the dead air taken out, made without Claude.', sequences: [{ name: 'Plain cut', items }], assets: [], notes: [], needs: [{ kind: 'check', text: 'This is a plain cut: Claude couldn’t be used, so nothing was chosen, reordered or decorated.' }] }, { clips, type });
+  return checkPlan({ summary: 'A plain cut with the dead air taken out, made without Claude.', sequences: [{ name: 'Plain cut', items }], assets: [], notes: [], needs: [{ kind: 'check', text: 'This is a plain cut: Claude couldn’t be used, so nothing was chosen, reordered or decorated.' }] }, { clips, type, levels });
 }
 
 module.exports = { LOOK_SYSTEM, lookPrompt, checkLook, SYSTEM, material, planPrompt, revisePrompt, checkPlan, plainPlan, faceBetween };

@@ -2,7 +2,6 @@
 // Brings in what the plan asks for: articles (found, checked, captured), quote cards, trailers and files already here.
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
 const cards = require('./cards');
 const M = require('./match');
 const { probe } = require('./media');
@@ -14,7 +13,7 @@ const day = (d) => { const t = Date.parse(d || ''); return Number.isFinite(t) ? 
 const label = (a) => a.kind === 'article' ? [a.outlet || 'article', a.date, a.quote ? `“${a.quote.slice(0, 90)}”` : a.search].filter(Boolean).join(', ') : a.kind === 'quote' ? `“${a.text.slice(0, 90)}”` : a.file || a.search || a.note || a.kind;
 
 /**
- * ctx: { project, assets, previous, frame:{w,h}, claude, page, kit, stills, clips, ytdlp, ffprobe, ffmpeg, signal, onStep }
+ * ctx: { project, assets, previous, frame:{w,h}, claude, page, kit, stills, clips, webClips, slow, ffprobe, ffmpeg, signal, onStep }
  * Each asset comes back with state 'ok' | 'check' | 'missing', a label, files, and why when something needs a look.
  */
 async function gather(ctx) {
@@ -133,20 +132,16 @@ async function trailer(a, ctx) {
     if (!l) throw new Error('No official upload turned up.'); url = l.url;
   }
   a.link = url;
-  if (!ctx.ytdlp) throw new Error('The video downloader isn’t set up on this computer.');
-  const tools = await ctx.ytdlp(), secs = Math.ceil(Math.max(a.seconds + 6, 20)), stem = safeName(a.search || a.note || 'Trailer', 50);
-  const to = ctx.project.path('trailers', `${stem} ${a.id}.mp4`);
-  await new Promise((resolve, reject) => {
-    const p = spawn(tools.ytdlp, ['--no-playlist', '--no-progress', '-f', 'bv*[height<=2160][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=2160]+ba/b', '--download-sections', `*0-${secs}`, '--force-keyframes-at-cuts', '--no-write-subs', '--merge-output-format', 'mp4', '--recode-video', 'mp4', '--ffmpeg-location', path.dirname(tools.ffmpeg), '--print', 'after_move:%(channel)s|||%(title)s', '-o', to, url], { windowsHide: true, env: { ...process.env, PATH: `${path.dirname(tools.ytdlp)}${path.delimiter}${process.env.PATH || ''}` } });
-    let out = '', err = ''; p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { err += d; });
-    const stop = () => p.kill(); if (ctx.signal) ctx.signal.addEventListener('abort', stop, { once: true });
-    p.on('error', reject);
-    p.on('close', (c) => { if (ctx.signal) ctx.signal.removeEventListener('abort', stop); if (ctx.signal && ctx.signal.aborted) return reject(Object.assign(new Error('Cancelled'), { cancelled: true })); if (c !== 0 || !fs.existsSync(to)) return reject(new Error(`The video couldn’t be downloaded. ${(err.trim().split('\n').filter((l) => /ERROR/.test(l)).pop() || '').replace(/^ERROR:\s*/, '').slice(0, 160)}`.trim())); const [ch, ti] = out.trim().split('\n').pop().split('|||'); a.label = `${ti || a.label} (${ch || 'YouTube'})`; resolve(); });
-  });
-  const info = await probe(ctx.ffprobe, to), l = info.hasAudio ? await loudness(ctx.ffmpeg, to) : null;
-  a.files = [{ ...info, file: to, name: path.basename(to), video: true, from: 0, gain: l ? gainTo(l, -16) : 0 }];
-  a.state = 'check'; a.why = 'Confirm it’s the official upload and that you can use it';
-  ctx.project.source(`Video | ${a.label} | ${url} | first ${secs} s`);
+  if (!ctx.webClips) throw new Error('The video downloader isn’t set up on this computer.');
+  const clips = await ctx.webClips(), secs = Math.ceil(Math.max(a.seconds + 6, 20)), stem = safeName(a.search || a.note || 'Trailer', 50), res = Math.max(ctx.frame.w, ctx.frame.h) > 1920 ? 2160 : 1080;
+  const full = ctx.project.path('trailers', `${stem} ${a.id}.mp4`), want = await clips.facts(url, res);
+  const stand = !!ctx.slow && !fs.existsSync(full), to = stand ? ctx.project.path('data', 'stand-ins', `${stem} ${a.id} (stand-in).mp4`) : full;
+  const info = await clips.get(url, to, { res: stand ? 360 : res, secs, want, stand }), l = info.hasAudio ? await loudness(ctx.ffmpeg, to) : null;
+  a.label = `${want.title || a.label} (${want.channel || 'YouTube'})`;
+  // half a second is held back so the full-quality version can never be shorter than what the edit uses
+  a.files = [{ ...info, duration: Math.max(1, info.duration - 0.5), gain: l ? gainTo(l, -16) : 0, ...(stand ? { standIn: { url, secs, res, want, to: full } } : {}) }];
+  a.state = 'check'; a.why = `Confirm it’s the official upload and that you can use it${stand ? '. Shown at 360p for now' : ''}`;
+  ctx.project.source(`Video | ${a.label} | ${url} | first ${secs} s${stand ? ' | 360p stand-in' : ''}`);
 }
 
 module.exports = { gather, article, label };
