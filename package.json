@@ -1,7 +1,7 @@
 {
   "name": "se-edit",
   "productName": "SE EDIT",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Builds finished edits as Adobe Premiere projects from raw footage, spoken edit notes and a short brief.",
   "main": "src/main/main.js",
   "author": "Stephens Entertainment LLC",
@@ -9,7 +9,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/core.test.js test/panel.test.js test/updater.test.js test/finish.test.js",
+    "test": "node --test test/core.test.js test/panel.test.js test/updater.test.js test/finish.test.js test/hq.test.js",
     "sounds": "node scripts/make-sounds.js"
   },
   "dependencies": {

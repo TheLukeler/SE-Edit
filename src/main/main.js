@@ -1,26 +1,26 @@
 'use strict';
 // SE EDIT: the app. Checks for an update, then opens the window; runs one video at a time.
-const { app, BrowserWindow, ipcMain, dialog, shell, session, safeStorage, Notification, powerSaveBlocker, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, safeStorage, Notification, powerSaveBlocker, powerMonitor, Menu } = require('electron');
 const fs = require('fs'); const os = require('os'); const path = require('path');
 const { Project, TYPES, importMedia, setRole } = require('../core/project');
 const { runVideo, STAGES } = require('../core/runner');
 const { Claude } = require('../core/claude'); const { Kit } = require('../core/kit'); const { STYLES, NUMS, styleFor } = require('../core/styles');
 const Flair = require('../core/flair'); const { Clips, speed, SLOW } = require('../core/clips'); const { finish, standIns, STAGES: FINISH } = require('../core/finish');
 const { FaceDetector } = require('../core/faces'); const { detect } = require('../core/caps');
-const { ArticleBrowser } = require('./browser'); const { Tools } = require('./tools'); const { Updater } = require('./updater'); const { Bridge } = require('./bridge'); const premiere = require('./premiere');
+const { ArticleBrowser } = require('./browser'); const { Tools } = require('./tools'); const { Updater } = require('./updater'); const { Bridge } = require('./bridge'); const premiere = require('./premiere'); const { Phone } = require('./phone'); const { decode, shrink } = require('../core/hq'); const { probe } = require('../core/media'); const crypto = require('crypto');
 
 const MAC = process.platform === 'darwin', EXE = process.platform === 'win32' ? '.exe' : '', DEV = !app.isPackaged, TEST = process.argv.includes('--self-test');
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 const unpacked = (p) => p.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
 const res = (...p) => (DEV ? path.join(__dirname, '..', '..', 'vendor', ...p) : path.join(process.resourcesPath, ...p));
 
-let win = null, bridge, tools, kit, browser, updater, quitting = false, project = null, updateNote = '';
+let win = null, phone = null, bridge, tools, kit, browser, updater, quitting = false, project = null, updateNote = '';
 let job = null;            // { kind:'run'|'import', dir, stage, label, pct, detail, abort }
 let speedAt = null, lastError = null, premiereMsg = '', manual = false, caps = null, model = null;
 
 // ---------------------------------------------------------------- settings
 const file = () => path.join(app.getPath('userData'), 'settings.json');
-const DEF = { projectsDir: '', kitDir: '', recent: [], roles: {}, styles: {}, model: 'claude-sonnet-5-6', openPremiere: true, preset: '', levels: {}, secrets: {} };
+const DEF = { projectsDir: '', kitDir: '', recent: [], roles: {}, styles: {}, model: 'claude-sonnet-5-6', openPremiere: true, preset: '', levels: {}, machine: '', hqDirs: {}, secrets: {} };
 let settings = { ...DEF };
 const load = () => { try { settings = { ...DEF, ...JSON.parse(fs.readFileSync(file(), 'utf8')) }; } catch (_) {} };
 const save = (p) => { Object.assign(settings, p || {}); fs.mkdirSync(path.dirname(file()), { recursive: true }); fs.writeFileSync(`${file()}.tmp`, JSON.stringify(settings, null, 1)); fs.renameSync(`${file()}.tmp`, file()); };
@@ -37,7 +37,7 @@ let noteCache = { k: '', v: null };
 function view(p) {
   const k = `${p.dir}|${p.data.version}`; if (noteCache.k !== k) noteCache = { k, v: p.data.version ? p.cacheRead(path.join('plans', `v${p.data.version}.json`)) : null };
   const r = noteCache.v;
-  return { dir: p.dir, folder: path.basename(p.dir), name: p.data.name, type: p.data.type, typeLabel: TYPES[p.data.type], version: p.data.version, brief: p.brief(), cameras: p.data.cameras, imports: (p.data.imports || []).length, needs: needsOf(p), summary: p.data.summary || '', notes: r ? r.notes : [], sequences: r ? r.sequences.map((s) => ({ name: s.name, seconds: s.seconds })) : [], history: p.data.history, levels: Flair.levelsFor(p.data.type, p.data.levels, settings.levels), draftLevels: r ? r.levels : null, slow: !!p.data.slow, standIns: p.data.version ? standIns(p).length : 0, exports: p.data.exports || [], built: fs.existsSync(p.path('project', `${p.data.name}.prproj`)), cost: p.data.cost || 0 };
+  return { dir: p.dir, folder: path.basename(p.dir), name: p.data.name, type: p.data.type, typeLabel: TYPES[p.data.type], version: p.data.version, brief: p.brief(), cameras: p.data.cameras, imports: (p.data.imports || []).length, needs: needsOf(p), summary: p.data.summary || '', notes: r ? r.notes : [], sequences: r ? r.sequences.map((s) => ({ name: s.name, seconds: s.seconds })) : [], history: p.data.history, levels: Flair.levelsFor(p.data.type, p.data.levels, settings.levels), draftLevels: r ? r.levels : null, slow: !!p.data.slow, standIns: p.data.version ? standIns(p).length : 0, exports: p.data.exports || [], built: fs.existsSync(p.path('project', `${p.data.name}.prproj`)), cost: p.data.cost || 0, phone: phone ? phone.state(p.data.hqId) : { on: false } };
 }
 function state() {
   return { project: project ? view(project) : null, job: job && { kind: job.kind, dir: job.dir, stage: job.stage, label: job.label, pct: job.pct, detail: job.detail }, error: lastError, premiere: { connected: bridge && bridge.connected(), message: premiereMsg, manual }, recent: settings.recent.filter((d) => fs.existsSync(d)).map((d) => ({ dir: d, name: path.basename(d) })), model: tools.hasModel() ? 'ready' : model ? model : 'missing', hasKey: !!settings.secrets.claude, updateNote };
@@ -71,10 +71,41 @@ function startRun({ request = '', where = null, plain = false } = {}) {
     if (project && project.dir === p.dir) project = new Project(p.dir);
     const open = rec.needs.length, mins = Math.round(rec.sequences.reduce((a, s) => a + s.seconds, 0) / 6) / 10;
     notify('Draft ready', `${p.data.name}, version ${rec.v}: ${mins} min, ${open} thing${open === 1 ? '' : 's'} to look at.`);
-    if (settings.openPremiere && !TEST) toPremiere(p, rec);
+    if ((settings.openPremiere || phone.on()) && !TEST) toPremiere(p, rec);
     return rec;
   });
 }
+
+/** The video's own id for HQ, and where it lives on this computer. */
+function hqId(p) { if (!p.data.hqId) p.save({ hqId: crypto.randomBytes(9).toString('base64url').replace(/^[-_]/, 'a') }); if (settings.hqDirs[p.data.hqId] !== p.dir) save({ hqDirs: { ...settings.hqDirs, [p.data.hqId]: p.dir } }); return p.data.hqId; }
+/** Premiere exports what's in the timeline, it's made small, and it goes to HQ in the background. Never counts as the draft failing. */
+function startPreview() {
+  if (!phone.on() || job || !project || !project.data.version) return null;
+  return withJob('preview', async (p, signal) => {
+    const say = (pct, detail) => { if (job) { job.label = 'Making the phone preview'; job.pct = Math.round(pct); job.detail = detail || ''; push(); } }, made = []; say(0, 'Premiere is busy until it’s done.');
+    try {
+      const rec = p.cacheRead(path.join('plans', `v${p.data.version}.json`)), preset = premiere.previewPreset(settings.preset), prproj = p.path('project', `${p.data.name}.prproj`), id = hqId(p); if (!preset) throw new Error('No H.264 export preset was found for the phone preview. Pick one in Settings.');
+      for (const [i, s] of rec.sequences.entries()) {
+        const big = path.join(phone.dir, 'export.mp4'), to = phone.file(); fs.rmSync(big, { force: true });
+        try { const r = await bridge.ask({ type: 'export', prproj, sequence: s.name, out: big, preset }, { signal }); if (!r.ok) throw new Error(r.error || 'Premiere couldn’t export the preview.'); say(((i + 0.7) / rec.sequences.length) * 100, 'Making it small'); await shrink(ff('ffmpeg'), big, to, { signal }); } finally { fs.rmSync(big, { force: true }); }
+        made.push({ file: to, name: s.name, seconds: (await probe(ff('ffprobe'), to)).duration }); say(((i + 1) / rec.sequences.length) * 100);
+      }
+      const open = needsOf(p).filter((n) => !n.done); phone.queue({ project: id, title: p.data.name, kind: TYPES[p.data.type], version: p.data.version, summary: p.data.summary || '', open: open.length, missing: open.filter((n) => n.kind === 'missing').length }, made);
+    } catch (e) { for (const m of made) fs.rmSync(m.file, { force: true }); phone.note = e.cancelled ? '' : e.message; if (!e.cancelled) log(`preview: ${e.message}`); phone.answered('done', `The new draft is on the laptop, but there’s no preview: ${e.cancelled ? 'it was stopped' : e.message}`); }
+  });
+}
+/** Something Luke asked for on his phone. */
+async function fromPhone(a) {
+  const dir = settings.hqDirs[a.project]; if (!dir || !Project.is(dir)) return phone.answered('failed', 'That video’s folder isn’t on the laptop any more.');
+  if (!project || path.resolve(project.dir) !== path.resolve(dir)) openProject(dir);
+  if (project.data.version !== a.version) return phone.answered('failed', `There’s a newer draft on the laptop (version ${project.data.version}). Send it to your phone from SE EDIT.`);
+  if (a.kind === 'approve') { const r = await startFinish(); if (!r) return phone.answered('failed', lastError ? lastError.message : 'It was stopped on the laptop.'); const warn = r.made.filter((m) => m.warn).map((m) => m.warn).join('. '); return phone.answered('done', `Exported to 6 Exports: ${r.made.map((m) => path.basename(m.file)).join(', ')}.${warn ? ` Check it: ${warn}.` : ''}`); }
+  if (!settings.secrets.claude) return phone.answered('failed', 'Changes need a Claude key in SE EDIT’s Settings.');
+  const r = await startRun({ request: a.text, where: a.seconds != null && a.name ? { seq: a.name, seconds: a.seconds } : null }); if (!r) phone.answered('failed', lastError ? lastError.message : 'It was stopped on the laptop.');
+}
+let awake = null;
+/** While a draft waits for Luke, a plugged-in laptop stays awake so the phone can reach it (12 hours at most). */
+function stayAwake() { const want = phone.on() && phone.sentAt && Date.now() - phone.sentAt < 12 * 3600000 && !powerMonitor.isOnBatteryPower(); if (want && awake == null) awake = powerSaveBlocker.start('prevent-app-suspension'); else if (!want && awake != null) { powerSaveBlocker.stop(awake); awake = null; } }
 
 /** Approve: full quality for what's in the timeline, swap, check, export. Needs Premiere, so it's opened if it isn't. */
 function startFinish(sequence) {
@@ -103,12 +134,12 @@ function toPremiere(p, rec) {
   bridge.give({ type: 'build', xml: path.join(p.dir, rec.xml), prproj: p.path('project', `${p.data.name}.prproj`), sequences: rec.sequences.map((s) => s.name), fixes: rec.fixes || [] });
   manual = false; const apps = premiere.find();
   if (!bridge.connected()) { if (!apps.length) { premiereMsg = 'Premiere wasn’t found on this computer.'; manual = true; push(); return; } premiereMsg = `Opening ${apps[0].name}…`; premiere.open(apps[0]); } else premiereMsg = 'Building the project in Premiere…';
-  clearTimeout(waitT); waitT = setTimeout(() => { if (bridge.job) { manual = true; premiereMsg = bridge.job.taken ? 'Premiere is still building. If nothing appears, bring it in by hand.' : 'The SE EDIT panel hasn’t answered yet.'; push(); } }, 100000); push();
+  clearTimeout(waitT); waitT = setTimeout(() => { if (bridge.job) { manual = true; premiereMsg = bridge.job.taken ? 'Premiere is still building. If nothing appears, bring it in by hand.' : 'The SE EDIT panel hasn’t answered yet.'; if (!bridge.job.taken) phone.answered('failed', 'The new draft is ready on the laptop, but Premiere isn’t answering, so there’s no preview.'); push(); } }, 100000); push();
 }
 
 const bridgeOn = {
   state: () => { const p = project; if (!p) return { name: '', version: 0, needs: [], open: 0 }; const n = needsOf(p); return { name: p.data.name, version: p.data.version, needs: n, standIns: project.data.version ? standIns(project).length : 0, open: n.filter((x) => !x.done).length, running: !!job, stage: job ? job.label || 'Working' : '', pct: job ? job.pct : 0, detail: job ? job.detail : '', error: !job && lastError ? lastError.message : '' }; },
-  result: (b) => { clearTimeout(waitT); if (b.ok) { premiereMsg = 'The project is open in Premiere.'; manual = false; notify('Ready in Premiere', project ? project.data.name : ''); } else { premiereMsg = b.error || 'Premiere couldn’t build the project.'; manual = true; log(`premiere: ${b.error}`); } push(); },
+  result: (b) => { clearTimeout(waitT); if (b.ok) { premiereMsg = 'The project is open in Premiere.'; manual = false; notify('Ready in Premiere', project ? project.data.name : ''); if (b.ok) setTimeout(startPreview, 1500); } else { premiereMsg = b.error || 'Premiere couldn’t build the project.'; manual = true; log(`premiere: ${b.error}`); phone.answered('failed', `The new draft is ready on the laptop, but Premiere couldn’t open it: ${premiereMsg}`); } push(); },
   approve: async (b) => { if (b.path) { const dir = path.dirname(path.dirname(b.path)); if (Project.is(dir) && !job && (!project || path.resolve(dir) !== path.resolve(project.dir))) openProject(dir); } if (!b.seq) return { error: 'Click the timeline you want to export first.' }; return approve({ sequence: b.seq, sure: b.sure }); },
   done: (id, on) => { if (!project) return {}; const s = new Set(project.data.done || []); if (on) s.add(id); else s.delete(id); project.save({ done: [...s] }); push(); return { ok: true }; },
   change: async (b) => {
@@ -133,6 +164,8 @@ const handlers = {
   slow: (on) => { if (project && !job) { project.save({ slow: !!on }); push(); } },
   speed: async () => { if (!speedAt || Date.now() - speedAt.at > 600000) speedAt = { at: Date.now(), mbps: await speed() }; return { mbps: speedAt.mbps, slow: speedAt.mbps != null && speedAt.mbps < SLOW }; },
   approve: ({ sure }) => approve({ sure }),
+  preview: () => { if (job) throw new Error('SE EDIT is still working.'); if (!bridge.connected()) throw new Error('Open Premiere first, so it can export the preview.'); startPreview(); },
+  'hq:check': async () => { const q = phone.hq(); if (!q) throw new Error('No HQ code saved.'); await q.hello(); phone.note = ''; phone.upload(); push(); return true; },
   presets: () => ({ list: premiere.presets().map(({ name, path: p, own }) => ({ name, path: p, own })), using: premiere.pickPreset(settings.preset) }),
   'export:reveal': (f) => { const p = path.join(project.dir, f); if (fs.existsSync(p)) shell.showItemInFolder(p); },
   brief: (t) => { if (project) project.setBrief(t); },
@@ -145,7 +178,7 @@ const handlers = {
   premiere: () => { if (project && project.data.version) toPremiere(project); }, 'premiere:manual': () => { const r = project.cacheRead(path.join('plans', `v${project.data.version}.json`)); shell.showItemInFolder(path.join(project.dir, r.xml)); },
   'panel:repair': async () => { const r = await dialog.showMessageBox(win, { type: 'question', buttons: ['Cancel', 'Allow'], defaultId: 1, cancelId: 0, message: 'Let Premiere load panels it can’t verify?', detail: 'Use this only if Window > Extensions in Premiere has no SE EDIT, or the panel is blank. It turns on Adobe’s developer setting for your user account, which also lets other unverified Adobe panels load.' }); if (r.response !== 1) return false; premiere.allowUnverified(); return true; },
   settings: (p) => { for (const k of ['projectsDir', 'kitDir', 'model', 'openPremiere', 'preset']) if (p && k in p) settings[k] = p[k]; if (p && 'kitDir' in p) kit = new Kit(kitDir(), unpacked(path.join(__dirname, '..', '..', 'assets', 'sounds'))); save(); push(); return pub(); },
-  secret: ({ name, value }) => { if (!['claude', 'discord', 'github'].includes(name)) return pub(); value = String(value || '').trim(); if (name === 'discord' && value && !/^https:\/\/(\w+\.)?discord(app)?\.com\/api\/webhooks\//.test(value)) throw new Error('That isn’t a Discord webhook link.'); setSecret(name, value); push(); return pub(); },
+  secret: ({ name, value }) => { if (!['claude', 'discord', 'github', 'hq'].includes(name)) return pub(); value = String(value || '').trim(); if (name === 'discord' && value && !/^https:\/\/(\w+\.)?discord(app)?\.com\/api\/webhooks\//.test(value)) throw new Error('That isn’t a Discord webhook link.'); if (name === 'hq' && value && !decode(value)) throw new Error('That isn’t an SE EDIT code from HQ. It starts with SE-EDIT1.'); setSecret(name, value); push(); return pub(); },
   'key:check': async () => { const c = makeClaude(); if (!c) throw new Error('No key saved.'); await c.ask({ content: 'Reply with the word ok.', maxTokens: 1000, effort: 'low' }); return true; },
   style: ({ type, patch }) => { if (!STYLES[type]) return; const own = patch ? { ...(settings.styles[type] || {}), ...patch } : {}; save({ styles: { ...settings.styles, [type]: own } }); return styleFor(type, settings.styles); },
   kit: async () => { await kit.scan({ ffprobe: ff('ffprobe'), ffmpeg: ff('ffmpeg') }); return { dir: kitDir(), items: kit.items.map(({ rel, name, type, tags, cleared, duration, from }) => ({ rel, name, type, tags, cleared, duration, from })) }; },
@@ -156,7 +189,7 @@ const handlers = {
   model: async () => { model = 0; push(); try { await tools.model((x) => { if (Math.round(x) !== model) { model = Math.round(x); push(); } }); } finally { model = null; push(); } return true; },
   'update:check': async () => { const n = await updater.newest(); return n ? n.version : ''; },
 };
-const pub = () => ({ projectsDir: projectsDir(), kitDir: kitDir(), model: settings.model, openPremiere: settings.openPremiere, preset: settings.preset, has: { claude: !!settings.secrets.claude, discord: !!settings.secrets.discord, github: !!settings.secrets.github } });
+const pub = () => ({ projectsDir: projectsDir(), kitDir: kitDir(), model: settings.model, openPremiere: settings.openPremiere, preset: settings.preset, has: { claude: !!settings.secrets.claude, discord: !!settings.secrets.discord, github: !!settings.secrets.github, hq: !!settings.secrets.hq } });
 
 // ---------------------------------------------------------------- update first, then the window
 async function updateFirst() {
@@ -179,7 +212,7 @@ function createWindow() {
 }
 app.on('window-all-closed', () => {});
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-app.on('before-quit', () => { quitting = true; if (bridge) bridge.stop(); });
+app.on('before-quit', () => { quitting = true; if (bridge) bridge.stop(); if (phone) phone.stop(); });
 
 app.whenReady().then(async () => {
   if (!DEV || !MAC) Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
@@ -189,10 +222,12 @@ app.whenReady().then(async () => {
   if (!TEST && await updateFirst()) return;
   kit = new Kit(kitDir(), unpacked(path.join(__dirname, '..', '..', 'assets', 'sounds')));
   browser = new ArticleBrowser({ BrowserWindow, session, log }); bridge = new Bridge(bridgeOn, process.env.SE_BRIDGE_DIR ? { dir: process.env.SE_BRIDGE_DIR } : {}); await bridge.start();
+  if (!settings.machine) save({ machine: crypto.randomBytes(9).toString('hex') });
+  phone = new Phone({ dir: path.join(app.getPath('userData'), 'previews'), code: () => secret('hq'), machine: settings.machine, log, push, act: fromPhone, job: () => (job ? { project: (() => { try { return job.hq || (job.hq = new Project(job.dir).data.hqId); } catch (_) { return null; } })(), text: [job.label || 'Working', job.detail].filter(Boolean).join(': '), pct: job.pct } : null) });
   for (const [k, fn] of Object.entries(handlers)) ipcMain.handle(k, async (_e, a) => { try { return { ok: true, value: await fn(a) }; } catch (e) { log(`${k}: ${e.message}`); return { ok: false, error: e.message }; } });
   if (!TEST) { try { const r = premiere.installPanel(DEV ? res('panel') : res('panel')); if (r.error) { premiereMsg = r.error; log(`panel: ${r.error}`); } } catch (e) { log(`panel: ${e.message}`); } }
   if (TEST) return require('./selftest')({ app, browser, bridge, tools, kit, settings, save, createWindow, getWin: () => win, handlers, startRun, setProject: (d) => openProject(d) });
   if (settings.recent[0] && Project.is(settings.recent[0])) { try { project = new Project(settings.recent[0]); } catch (_) {} }
-  createWindow(); setInterval(push, 4000);
+  createWindow(); setInterval(push, 4000); phone.start(); setInterval(stayAwake, 30000);
 });
 

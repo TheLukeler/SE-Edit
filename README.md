@@ -2,11 +2,11 @@
 
 Stephens Entertainment's in-house editor. Give it raw footage, spoken edit notes and a short brief. It builds the edit as an Adobe Premiere project, packaged with every asset, for a person to polish and export. Windows (NVIDIA) and Mac (Apple Silicon).
 
-## What's new in 0.2.1
+## What's new in 0.3.0
 
-- Every zoom in vlogs and long-form eases in over about a second, then holds. No hard jumps closer.
-- Calmer pacing, modeled on MKBHD: fewer cuts, longer pauses kept, b-roll and talking in turns, one unbroken shot for the verdict.
-- Short-form is unchanged. The glide length is in Style sheets.
+- Watch every draft on your phone, in HQ. Ask for changes or approve it there, and this computer does the work.
+- Previews are about 480p. Uploads carry on from where they stopped when the WiFi drops.
+- To connect: HQ > Streams > SE EDIT drafts, make a code, paste it in Settings > HQ.
 
 ## How it works
 

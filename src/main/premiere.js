@@ -40,4 +40,6 @@ function presets(apps = find()) {
 }
 /** The chosen preset, or the best "match source" one. Never guesses a fixed-size preset. */
 function pickPreset(chosen, list = presets()) { if (chosen && fs.existsSync(chosen)) return chosen; const p = list.find((x) => /match source/i.test(x.name) && !/low|medium/i.test(x.name)); return p ? p.path : ''; }
-module.exports = { presets, pickPreset, find, open, installPanel, allowUnverified, target, versionIn };
+/** For the phone preview: the lightest "match source" preset, since it's made small afterwards. */
+function previewPreset(chosen, list = presets()) { const p = list.find((x) => /match source/i.test(x.name) && /low/i.test(x.name)) || list.find((x) => /match source/i.test(x.name) && /medium/i.test(x.name)); return p ? p.path : pickPreset(chosen, list); }
+module.exports = { previewPreset, presets, pickPreset, find, open, installPanel, allowUnverified, target, versionIn };
