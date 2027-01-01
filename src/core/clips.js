@@ -58,12 +58,18 @@ class Clips {
 
 /** Connection speed in Mbps from a few seconds of download, or null with no connection. */
 async function speed(f = fetch, ms = 5000) {
-  const c = new AbortController(); let got = 0, first = 0; const t = setTimeout(() => c.abort(), ms + 4000);
+  // the app's own release on GitHub first (updates come from there anyway), then a public speed-test file
+  for (const url of ['https://github.com/TheLukeler/SE-Edit/releases/latest/download/SE-EDIT-Mac.zip', 'https://speed.cloudflare.com/__down?bytes=12000000']) { const v = await pace(f, url, ms); if (v != null) return v; }
+  return null;
+}
+async function pace(f, url, ms) {
+  const c = new AbortController(); let got = 0, first = 0; const t = setTimeout(() => c.abort(), ms + 5000);
   try {
-    const r = await f('https://speed.cloudflare.com/__down?bytes=12000000', { signal: c.signal, cache: 'no-store' }); if (!r.ok) return null;
-    for await (const d of r.body) { if (!first) { first = Date.now(); continue; } got += d.length; if (Date.now() - first > ms) { c.abort(); break; } }
-  } catch (_) { if (!got) return null; } finally { clearTimeout(t); }
-  const s = Math.max(0.05, (Date.now() - first) / 1000); return Math.round(got * 8 / 1e6 / s * 10) / 10;
+    const r = await f(url, { signal: c.signal, cache: 'no-store' }); if (!r.ok) return null;
+    for await (const d of r.body) { if (!first) { first = Date.now(); continue; } got += d.length; if (Date.now() - first > ms || got > 12e6) break; }
+  } catch (_) { /* judged on what arrived */ } finally { clearTimeout(t); c.abort(); }
+  if (got < 2e4) return null;
+  return Math.round(got * 8 / 1e6 / Math.max(0.05, (Date.now() - first) / 1000) * 10) / 10;
 }
 const SLOW = 25;
 module.exports = { Clips, speed, SLOW, rateText };

@@ -16,7 +16,7 @@ module.exports = async ({ app, browser, bridge, tools, kit, settings, save, crea
     const cards = require('../core/cards'); await cards.articleCard({ png: shots.passage, W: 1920, H: 1080, outlet: 'Test Wire', date: 'Dec 12, 2026', out: path.join(dir, 'card.png') }); ok('article card', fs.existsSync(path.join(dir, 'card.png')));
     // the bridge the Premiere panel uses
     const b = JSON.parse(fs.readFileSync(path.join(bridge.dir, 'bridge.json'), 'utf8')), get = (k) => fetch(`http://127.0.0.1:${b.port}/state`, { headers: { 'x-se-key': k } }); ok('panel bridge', (await get(b.key)).status === 200 && (await get('nope')).status === 401);
-    console.log('speed check:', await require('../core/clips').speed(), 'Mbps; presets:', require('./premiere').presets().length);
+    const mbps = await require('../core/clips').speed(); ok('speed check', mbps > 0, `${mbps} Mbps`);
     // the window draws
     createWindow(); await new Promise((r) => setTimeout(r, 3500)); const n = await getWin().webContents.executeJavaScript('document.querySelectorAll("main .sec").length'); ok('window draws', n > 0); ok('sliders on the start screen', await getWin().webContents.executeJavaScript('document.querySelectorAll(".sl input").length === 5')); fs.writeFileSync(path.join(dir, 'window.png'), (await getWin().webContents.capturePage()).toPNG());
     if (fs.existsSync(path.join(dir, 'card'))) {
