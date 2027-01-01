@@ -176,7 +176,7 @@ async function runVideo(project, deps, { request = '', where = null, plain = fal
   fs.writeFileSync(xmlFile, toXml({ project: project.data.name, sequences, bins, platform: process.platform }));
   const needs = sequences.flatMap((q) => q.needs);
   // Premiere's own numbers for every moved picture, so the panel can set them exactly
-  const fixes = sequences.flatMap((q) => q.video.flatMap((t, ti) => t.filter((c) => c.motion && !c.motion.from && !c.motion.moves && (c.motion.x || c.motion.y)).map((c) => ({ seq: q.name, track: ti, start: c.start, x: 0.5 + c.motion.x, y: 0.5 + c.motion.y }))));
+  const fixes = sequences.flatMap((q) => q.video.flatMap((t, ti) => t.filter((c) => c.motion && !c.motion.from && !c.motion.keys && !c.motion.moves && (c.motion.x || c.motion.y)).map((c) => ({ seq: q.name, track: ti, start: c.start, x: 0.5 + c.motion.x, y: 0.5 + c.motion.y }))));
   const record = { v, levels, held: plan.held, at: new Date().toISOString(), request, raw, summary: plan.summary, notes: plan.notes.map((n) => ({ ...n, text: n.ids.map((id) => { for (const c of m.footage) for (const p of c.phrases || []) if (p.id === id) return p.text; return ''; }).join(' ') })), dropped: plan.dropped, assets, needs, sequences: sequences.map((q) => ({ name: q.name, seconds: q.seconds, frame: q.frame, spans: q.spans })), xml: path.relative(project.dir, xmlFile), fixes };
   project.cacheWrite(path.join('plans', `v${v}.json`), record);
   project.save({ version: v, state: 'ready', needs, summary: plan.summary, cost: Math.round(((project.data.cost || 0) + ((deps.claude && deps.claude.cost) || 0)) * 100) / 100, history: [...project.data.history, { v, at: record.at, request, seconds: sequences.reduce((a, q) => a + q.seconds, 0) }] });

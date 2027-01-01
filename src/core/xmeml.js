@@ -61,7 +61,11 @@ function toXml({ project, sequences, bins, platform }) {
       const m = c.motion; if (!m) return '';
       const last = c.end - c.start - 1;
       let sc, ce;
-      if (m.from) {
+      if (m.keys) {
+        const moves = m.keys.some((q) => q[2] !== m.x || q[3] !== m.y);
+        sc = `${el('value', m.scale)}${kf(c, m.keys.map((q) => [q[0], q[1]]), (v) => v)}`;
+        ce = `<value>${hv(m.x, m.y)}</value>${moves ? kf(c, m.keys.map((q) => [q[0], q[2], q[3]]), hv) : ''}`;
+      } else if (m.from) {
         sc = `${el('value', m.from.scale)}${kf(c, [[0, m.from.scale], [last, m.to.scale]], (v) => v)}`;
         const moves = m.from.x !== m.to.x || m.from.y !== m.to.y;
         ce = `<value>${hv(m.from.x, m.from.y)}</value>${moves ? kf(c, [[0, m.from.x, m.from.y], [last, m.to.x, m.to.y]], hv) : ''}`;

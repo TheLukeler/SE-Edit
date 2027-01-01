@@ -99,6 +99,9 @@ test('a whole vlog: import, listen, plan, article, timeline, change', { skip: pr
   assert.deepEqual(calm.levels, { zooms: 2, effects: 1, sounds: 1, broll: 2, music: 1 }); assert.ok(!/Calm beach|Whoosh|White\.png/.test(cx), 'light by default: no music, sounds or flashes'); assert.ok(calm.held.music && calm.held.effects && calm.held.sounds);
   assert.match(claude.asked.at(-1).t, /Background music: 1 of 5, off/); assert.match(cx, /IGN/, 'what he asked for stays');
   const plain = await runVideo(p, { ...deps, claude: null }, { plain: true }); assert.ok(plain.sequences[0].seconds > 10);
+  const ramp = [...xml.matchAll(/<name>Scale<\/name>.*?<\/parameter>/gs)].map((m) => [...m[0].matchAll(/<when>(\d+)<\/when><value>([\d.]+)/g)].map((q) => [+q[1], +q[2]])).filter((k) => k.length);
+  assert.ok(ramp.length, 'zooms move'); for (const k of ramp) for (let i = 1; i < k.length; i++) assert.ok(k[i][0] > k[i - 1][0], 'keyframes in order');
+  const r0 = ramp.find((k) => k.length > 8), d = r0.slice(1).map((q, i) => Math.abs(q[1] - r0[i][1]) / (q[0] - r0[i][0])); assert.ok(d[0] < Math.max(...d) / 2, 'starts gently');
   p.save({ type: 'short' }); const s = await runVideo(p, deps); assert.equal(s.sequences[0].frame.h, 1920);
   checkXml(fs.readFileSync(path.join(p.dir, s.xml), 'utf8'), () => 1e9);
   setRole(p, p.data.cameras, p.data.imports, 'iphone', 'gameplay'); assert.ok(fs.existsSync(p.path('gameplay', 'IMG_0007.MOV')));
@@ -162,4 +165,18 @@ test('sliders: all off is clean cuts, asked-for things stay, more is more', () =
   const count = (n) => { const p = mk(); Flair.limit(p, { zooms: n, effects: n, sounds: n, broll: n, music: n }, clips); const q = p.sequences[0], sum = (f) => q.items.reduce((a, i) => a + f(i), 0); return { z: sum((i) => i.zoom !== 'none'), f: sum((i) => i.fx.length), s: sum((i) => i.sfx.length), c: sum((i) => i.cover.length), m: q.music.length }; };
   const r = [1, 2, 3, 4, 5].map(count); assert.deepEqual(r[0], { z: 0, f: 0, s: 1, c: 0, m: 0 }); assert.ok(r[1].z >= 3 && r[1].z <= 7, `${r[1].z}`); assert.equal(r[4].z, 40);
   for (const k of ['z', 'f', 's', 'c']) for (let i = 1; i < 5; i++) assert.ok(r[i][k] >= r[i - 1][k], `${k} ${i}`);
+});
+
+test('zooms glide in, hold, and glide out without a jump', () => {
+  const { buildSequence } = require('../src/core/build'), { styleFor } = require('../src/core/styles');
+  const phrases = Array.from({ length: 6 }, (_, i) => ({ id: `c1.${i + 1}`, a: 1 + i * 6, b: 6.5 + i * 6, text: 'x', words: [] }));
+  const clip = { id: 'c1', file: '/a.mp4', name: 'a', width: 3840, height: 2160, fps: 30, duration: 60, hasAudio: true, audioChannels: 2, phrases, faces: [] };
+  const say = (ids, zoom) => ({ type: 'say', clip: 'c1', ids, zoom, cover: [], fx: [], sfx: [] });
+  const go = (type, items) => { const seq = { name: 'x', items, music: [] }; return buildSequence({ plan: { sequences: [seq], assets: [], needs: [], notes: [] }, seq, index: 0, name: 'x', type, style: styleFor(type), clips: [clip], assets: [] }).video[0]; };
+  const ends = (c) => { const m = c.motion; return m.keys ? [m.keys[0][1], m.keys.at(-1)[1]] : [m.scale, m.scale]; };
+  const v = go('vlog', [say(['c1.1'], 'none'), say(['c1.2', 'c1.3'], 'punch'), say(['c1.4'], 'push'), say(['c1.5'], 'none')]);
+  for (let i = 1; i < v.length; i++) assert.ok(Math.abs(ends(v[i])[0] - ends(v[i - 1])[1]) < 0.01, `cut ${i} doesn't jump`);
+  const all = v.flatMap((c) => (c.motion.keys || []).map((k) => [c.start + k[0], k[1]])), base = v[0].motion.scale, top = Math.max(...all.map((k) => k[1]));
+  assert.ok(Math.abs(top / base - 1.14) < 0.001); const first = all.find((k) => k[1] > base)[0], full = all.find((k) => k[1] === top)[0]; assert.ok(full - first > 20 && full - first <= 31, `${full - first} frames`);
+  assert.ok(go('short', [say(['c1.1'], 'punch')]).every((c) => !c.motion.keys), 'short-form is as it was');
 });

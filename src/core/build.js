@@ -111,6 +111,31 @@ function buildSequence({ plan, seq, index, name, type, style, clips, assets, syn
     inF = Math.max(0, Math.min(inF, max - 1)); len = Math.min(len, max - inF);
     return { file: c.file, media: c, name: c.name, in: inF, start, end: start + len, ...extra };
   };
+  // Styles with a glide: every zoom eases in over about a second, then holds. It eases back out when the next
+  // line carries on from the same camera, so the picture never jumps; otherwise the cut ends it.
+  const zoomed = (it) => style.glide > 0 && it && it.zoom && it.zoom !== 'none' && (it.type === 'say' || it.type === 'show');
+  const same = (a, b) => a && b && a.type === 'say' && b.type === 'say' && a.clip === b.clip && (a.angle || '') === (b.angle || '');
+  const glide = (k, total) => {
+    const it = seq.items[k], prev = seq.items[k - 1], next = seq.items[k + 1];
+    const stay = same(prev, it) && held === k - 1, wide = same(it, next) && !zoomed(next), out = wide && !(stay && total < fr(1.2));
+    const moves = (stay ? 0 : 1) + (out ? 1 : 0), n = Math.min(fr(style.glide), Math.floor((total - 1) * (moves > 1 ? 0.35 : 0.6)));
+    if (moves && n < fr(0.4)) return null;                     // too short to move gently: leave it alone
+    held = k;
+    return { top: style.punch / 100, n, in: !stay, out, total };
+  };
+  const ease = (x) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
+  const glideAt = (g, f) => 1 + (g.top - 1) * Math.min(g.in ? ease(f / g.n) : 1, g.out ? ease((g.total - 1 - f) / g.n) : 1);
+  /** The part of a glide that falls on one cut. Premiere reads XML keyframes as straight lines, so the curve is written as short steps. */
+  const gliding = (v, clip, g, gone) => {
+    const len = v.end - v.start, face = faceBetween(clip.faces, v.in / F.rate, (v.in + len) / F.rate), src = { w: clip.width, h: clip.height };
+    const step = Math.max(1, Math.round(F.rate / 15)), at = new Set([0, len - 1]);
+    const span = (a, b) => { for (let f = a; f <= b; f += step) at.add(f - gone); at.add(b - gone); };
+    if (g.in) span(0, g.n); if (g.out) span(g.total - 1 - g.n, g.total - 1);
+    const keys = [...at].filter((f) => f >= 0 && f < len).sort((a, b) => a - b).map((f) => { const p = placeIn(src, F, glideAt(g, gone + f), face); return [f, p.scale, p.x, p.y]; });
+    const [, scale, x, y] = keys[0];
+    v.motion = keys.every((q) => q[1] === scale) ? { scale, x, y } : { scale, x, y, keys };
+  };
+  let held = -9;
   const motion = (c, clip, inF, len, zoom) => {
     const face = faceBetween(clip.faces, inF / F.rate, (inF + len) / F.rate), src = { w: clip.width, h: clip.height };
     const base = placeIn(src, F, 1, face);
@@ -125,12 +150,13 @@ function buildSequence({ plan, seq, index, name, type, style, clips, assets, syn
     if (it.type === 'say') {
       const c = byId.get(it.clip), ps = pieces(c, it.ids, style);
       const other = it.angle && sync.find((s) => (s.a === c.id && s.b === it.angle) || (s.b === c.id && s.a === it.angle));
-      const total = ps.reduce((n, p) => n + fr(p.b) - fr(p.a), 0); let gone = 0;
+      const total = ps.reduce((n, p) => n + fr(p.b) - fr(p.a), 0), g = zoomed(it) ? glide(k, total) : null; let gone = 0;
       for (const p of ps) {
         const inF = fr(p.a), v = pic(c, inF, pos, Math.max(1, fr(p.b) - inF));
         const len = v.end - v.start; if (len < 1) continue;
-        motion(v, c, v.in, len, it.zoom === 'push' ? 'none' : it.zoom);
-        if (it.zoom === 'push') {          // one slow move across all of the item's cuts
+        motion(v, c, v.in, len, it.zoom === 'push' || style.glide > 0 ? 'none' : it.zoom);
+        if (g) gliding(v, c, g, gone);
+        else if (it.zoom === 'push' && !style.glide) {          // one slow move across all of the item's cuts
           const face = faceBetween(c.faces, p.a, p.b), src = { w: c.width, h: c.height }, z = (f) => 1 + (style.push / 100 - 1) * f;
           v.motion = { from: placeIn(src, F, z(gone / total), face), to: placeIn(src, F, z((gone + len) / total), face) };
         }
@@ -157,7 +183,7 @@ function buildSequence({ plan, seq, index, name, type, style, clips, assets, syn
         const f = at.get(x.at); if (f == null) continue;
         if (x.type === 'flash' && white) free(V[5], { file: white.file, media: white, name: 'Flash', still: true, brief: true, in: 0, start: f, end: f + 6, motion: { scale: 100, x: 0, y: 0 }, opacity: [[0, 75], [5, 0]] });
         if (x.type === 'shake') {
-          const v = V[0].find((c2) => f >= c2.start && f < c2.end); if (!v || v.motion.from) continue;
+          const v = V[0].find((c2) => f >= c2.start && f < c2.end); if (!v || v.motion.from || v.motion.keys) continue;
           const b = v.motion, n = Math.min(12, v.end - f), rnd = seeded(`${it.clip}${f}`);
           const keys = [[Math.max(0, f - v.start - 1), b.x, b.y]];
           for (let i = 0; i < n - 1; i += 2) { const fall = 1 - i / n; keys.push([f - v.start + i, r4(b.x + (rnd() - 0.5) * 0.028 * fall), r4(b.y + (rnd() - 0.5) * 0.028 * fall)]); }
@@ -167,7 +193,8 @@ function buildSequence({ plan, seq, index, name, type, style, clips, assets, syn
       }
     } else if (it.type === 'show') {
       const c = byId.get(it.clip), v = pic(c, fr(it.in), pos, fr(it.out - it.in));
-      v.pair = `s${k}`; motion(v, c, v.in, v.end - v.start, it.zoom);
+      v.pair = `s${k}`; motion(v, c, v.in, v.end - v.start, style.glide > 0 ? 'none' : it.zoom);
+      const g = zoomed(it) ? glide(k, v.end - v.start) : null; if (g) gliding(v, c, g, 0);
       V[0].push(v);
       if (c.hasAudio && it.sound !== 'mute') S[1].push({ file: c.file, media: c, name: c.name, in: v.in, start: v.start, end: v.end, db: Math.min(6, c.gain || 0) - (it.sound === 'low' ? 16 : 5), pair: v.pair });
       spans.push({ start: v.start, end: v.end, item: k, clip: c.id, in: v.in / F.rate, ids: [] });

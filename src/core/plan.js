@@ -54,7 +54,7 @@ const HOW = `How the pieces work:
 - "show": footage on its own, with its own sound. For breathing room, places and action.
 - "play": an asset (a trailer or a video clip) that takes over the screen with its sound, for "seconds".
 - "assets" with "at" appear over the talking from that phrase for "seconds". Every asset must have a reason in what is said, in a note or in the brief.
-- "zoom": punch = a fixed closer framing, push = a slow move in. Default none.
+- "zoom": punch = a fixed closer framing, push = a slow move in. Default none. When the style sheet says zooms glide, use punch for every zoom: the program eases in over about a second from the start of the item and holds to its end, so start a new item on the line that deserves it.
 - Any cover, fx, sfx or music Luke asked for by name carries "asked": true; a zoom he asked for carries "zoomAsked": true on its item.
 - "music" "from"/"to" are item numbers in "items" (0 is the first). "use" is a track name from the kit or a mood. Leave gaps where music should drop out.
 - "sfx" "use" is a name from the kit or a kind: whoosh, hit, riser, pop, click, ding, boom, glitch.

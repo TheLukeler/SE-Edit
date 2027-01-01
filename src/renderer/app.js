@@ -35,11 +35,11 @@ const pages = {
   },
   style() {
     const w = h('div', { class: 'wrap' }, h('h1', {}, 'Style sheets'), h('p', { class: 'mut' }, 'How each kind of video should feel. Write it the way you’d brief a new editor.'));
-    const names = { gap: ['Longest pause kept', 'seconds'], padIn: ['Room before a line', 'seconds'], padOut: ['Room after a line', 'seconds'], punch: ['Punch-in size', '%'], push: ['Slow push size', '%'], music: ['Music under talking', 'LUFS'], musicOpen: ['Music on its own', 'LUFS'], voice: ['Voice level', 'LUFS'] };
+    const names = { gap: ['Longest pause kept', 'seconds'], padIn: ['Room before a line', 'seconds'], padOut: ['Room after a line', 'seconds'], punch: ['Punch-in size', '%'], push: ['Slow push size', '%'], glide: ['Zoom glide, 0 for hard cuts', 'seconds'], music: ['Music under talking', 'LUFS'], musicOpen: ['Music on its own', 'LUFS'], voice: ['Voice level', 'LUFS'] };
     for (const [k, s] of Object.entries(S.styles)) {
       const set = async (patch) => { S.styles[k] = await call('style', { type: k, patch }); };
       w.append(h('div', { class: 'sec' }, h('h2', {}, s.label), h('textarea', { value: s.rules, rows: 8, onchange: (e) => quiet(set({ rules: e.target.value })) }),
-        h('div', { class: 'nums', style: 'margin:14px 0' }, Object.entries(names).filter(([n]) => n !== 'voice').map(([n, [t, u]]) => h('label', {}, `${t} (${u})`, h('input', { type: 'number', step: n.startsWith('p') && u === 'seconds' || n === 'gap' ? 0.01 : 1, min: S.nums[n][0], max: S.nums[n][1], value: s[n], onchange: (e) => quiet(set({ [n]: Number(e.target.value) })) })))),
+        h('div', { class: 'nums', style: 'margin:14px 0' }, Object.entries(names).filter(([n]) => n !== 'voice').map(([n, [t, u]]) => h('label', {}, `${t} (${u})`, h('input', { type: 'number', step: n.startsWith('p') && u === 'seconds' || n === 'gap' ? 0.01 : n === 'glide' ? 0.1 : 1, min: S.nums[n][0], max: S.nums[n][1], value: s[n], onchange: (e) => quiet(set({ [n]: Number(e.target.value) })) })))),
         s.learned && h('div', {}, h('p', { class: 'mut sm' }, 'From your change requests:'), s.learned.map((l, i) => h('div', { class: 'row sm' }, h('span', { style: 'flex:1' }, l), h('button', { class: 'lk', onclick: async () => { await set({ learned: s.learned.filter((_, x) => x !== i) }); draw(); } }, 'Remove')))),
         h('button', { class: 'lk sm', onclick: async () => { S.styles[k] = await call('style', { type: k, patch: null }); draw(); } }, 'Reset this sheet')));
     } return w;

@@ -2,12 +2,11 @@
 
 Stephens Entertainment's in-house editor. Give it raw footage, spoken edit notes and a short brief. It builds the edit as an Adobe Premiere project, packaged with every asset, for a person to polish and export. Windows (NVIDIA) and Mac (Apple Silicon).
 
-## What's new in 0.2.0
+## What's new in 0.2.1
 
-- Sliders for zooms, visual effects, sound effects, b-roll and music. All off is clean cuts. Vlogs start light, with no music.
-- Slow WiFi mode: web clips come in at 360p, and SE EDIT checks the connection for you.
-- Approve and export: full quality for what's in the final cut, swapped in, checked, and exported by Premiere.
-- Web clips come in at up to 4K when the video is 4K.
+- Every zoom in vlogs and long-form eases in over about a second, then holds. No hard jumps closer.
+- Calmer pacing, modeled on MKBHD: fewer cuts, longer pauses kept, b-roll and talking in turns, one unbroken shot for the verdict.
+- Short-form is unchanged. The glide length is in Style sheets.
 
 ## How it works
 
